@@ -10,18 +10,49 @@ interface DashboardProps {
   pesticideLogs: PesticideLog[];
   onSelectCrop: (crop: Crop) => void;
   onAddCrop: (crop: Omit<Crop, 'id'>) => Promise<any>;
+  onAddWorkLog?: (log: Omit<WorkLog, 'id' | 'totalCost'>) => Promise<any>;
   language: Language;
 }
 
 const STAGES: CropStage[] = ['Seedling', 'Vegetative', 'Flowering', 'Fruiting', 'Harvested', 'Archived'];
 
-export default function Dashboard({ crops, workLogs, pesticideLogs, onSelectCrop, onAddCrop, language }: DashboardProps) {
+export const COMMON_CROP_TYPES = [
+  { en: 'Pepper', ml: 'കുരുമുളക്' },
+  { en: 'Cardamom', ml: 'ഏലം' },
+  { en: 'Coffee', ml: 'കാപ്പി' },
+  { en: 'Arecanut', ml: 'അടയ്ക്ക' },
+  { en: 'Coconut', ml: 'തെങ്ങ്' },
+  { en: 'Rubber', ml: 'റബ്ബർ' },
+  { en: 'Nutmeg', ml: 'ജാതി' },
+  { en: 'Cocoa', ml: 'കൊക്കോ' },
+  { en: 'Ginger', ml: 'ഇഞ്ചി' },
+  { en: 'Turmeric', ml: 'മഞ്ഞൾ' },
+  { en: 'Banana', ml: 'വാഴ' },
+  { en: 'Vanilla', ml: 'വാനില' },
+  { en: 'Paddy', ml: 'നെല്ല്' },
+  { en: 'Vegetables', ml: 'പച്ചക്കറികൾ' },
+  { en: 'Fruit Trees', ml: 'പഴവർഗ്ഗങ്ങൾ' },
+];
+
+export default function Dashboard({ crops, workLogs, pesticideLogs, onSelectCrop, onAddCrop, onAddWorkLog, language }: DashboardProps) {
   const t = TRANSLATIONS[language];
 
   // UI States
   const [showAddModal, setShowAddModal] = useState(false);
+  const [showBulkSaleModal, setShowBulkSaleModal] = useState(false);
   const [filterStage, setFilterStage] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Form Fields for Bulk Sale
+  const [bulkCropType, setBulkCropType] = useState<string>('');
+  const [bulkSelectedPlotIds, setBulkSelectedPlotIds] = useState<string[]>([]);
+  const [bulkItem, setBulkItem] = useState<string>('');
+  const [bulkQuantity, setBulkQuantity] = useState<string>('');
+  const [bulkPricePerKg, setBulkPricePerKg] = useState<string>('');
+  const [bulkRawYield, setBulkRawYield] = useState<string>('');
+  const [bulkProcessingCharge, setBulkProcessingCharge] = useState<string>('');
+  const [bulkDate, setBulkDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [bulkNotes, setBulkNotes] = useState<string>('');
 
   // Form Fields for Add Crop
   const [name, setName] = useState('');
@@ -45,6 +76,97 @@ export default function Dashboard({ crops, workLogs, pesticideLogs, onSelectCrop
 
   // Calculations
   const activeCrops = crops.filter(c => c.stage !== 'Archived');
+  const nonLivestockActiveCrops = activeCrops.filter(c => 
+    !(c.type.toLowerCase().includes('goat') || c.type.includes('ആട്') || c.type.toLowerCase().includes('fish') || c.type.includes('മത്സ്യം'))
+  );
+
+  const availableCropTypes = Array.from(new Set(
+    nonLivestockActiveCrops.map(c => c.type.trim()).filter(Boolean)
+  ));
+
+  const openBulkSaleModal = () => {
+    const defaultType = availableCropTypes[0] || '';
+    setBulkCropType(defaultType);
+    const matching = nonLivestockActiveCrops.filter(c => c.type.trim().toLowerCase() === defaultType.trim().toLowerCase());
+    setBulkSelectedPlotIds(matching.map(p => p.id));
+    setBulkItem(defaultType ? (language === 'ml' ? `${defaultType} വിൽപ്പന` : `${defaultType} Sale`) : '');
+    setBulkQuantity('');
+    setBulkPricePerKg('');
+    setBulkRawYield('');
+    setBulkProcessingCharge('');
+    setBulkNotes('');
+    setBulkDate(new Date().toISOString().split('T')[0]);
+    setShowBulkSaleModal(true);
+  };
+
+  const handleSelectBulkType = (typeVal: string) => {
+    setBulkCropType(typeVal);
+    const matching = nonLivestockActiveCrops.filter(c => c.type.trim().toLowerCase() === typeVal.trim().toLowerCase());
+    setBulkSelectedPlotIds(matching.map(p => p.id));
+    setBulkItem(language === 'ml' ? `${typeVal} വിൽപ്പന` : `${typeVal} Sale`);
+  };
+
+  const handleBulkSaleSubmit = async () => {
+    if (!onAddWorkLog) return;
+    if (!bulkItem.trim() || !bulkQuantity || !bulkPricePerKg) {
+      Alert.alert(
+        language === 'ml' ? 'അപൂർണ്ണമായ വിവരങ്ങൾ' : 'Missing Fields',
+        language === 'ml' ? 'ഉൽപ്പന്നം, അളവ്, കിലോ വില എന്നിവ പൂരിപ്പിക്കുക.' : 'Please fill in Item Name, Quantity, and Price per Kg.'
+      );
+      return;
+    }
+    if (bulkSelectedPlotIds.length === 0) {
+      Alert.alert(
+        language === 'ml' ? 'ശ്രദ്ധിക്കുക' : 'Notice',
+        t.atLeastOnePlot
+      );
+      return;
+    }
+
+    const qty = Number(bulkQuantity) || 0;
+    const rate = Number(bulkPricePerKg) || 0;
+    const calculatedIncome = qty * rate;
+    const isCard = bulkCropType.toLowerCase().includes('cardamom') || 
+                   bulkCropType.toLowerCase().includes('cardomom') || 
+                   bulkCropType.includes('ഏല');
+    const isPep = bulkCropType.toLowerCase().includes('pepper') || 
+                  bulkCropType.includes('കുരുമുളക്');
+
+    const rawVal = isCard && bulkRawYield ? Number(bulkRawYield) : undefined;
+    const procVal = (isPep || isCard) && bulkProcessingCharge ? Number(bulkProcessingCharge) : undefined;
+    const count = bulkSelectedPlotIds.length;
+
+    for (const pid of bulkSelectedPlotIds) {
+      const splitSuffix = count > 1 
+        ? ` [${language === 'ml' ? 'മൊത്ത വിൽപ്പന പങ്ക്' : 'Bulk Sale Split'}: ${qty}kg @ ₹${rate}/kg (${count} ${language === 'ml' ? 'തോട്ടങ്ങൾ' : 'plots'})]`
+        : '';
+
+      const logData = {
+        cropId: pid,
+        activityType: 'Revenue',
+        date: bulkDate,
+        durationMinutes: 0,
+        laborCost: 0,
+        materialCost: 0,
+        equipmentCost: 0,
+        notes: (bulkNotes.trim() + splitSuffix).trim(),
+        manureName: bulkItem.trim(),
+        yieldKg: qty / count,
+        rawYieldKg: rawVal ? rawVal / count : undefined,
+        processingCharge: procVal ? procVal / count : undefined,
+        income: calculatedIncome / count,
+        pricePerKg: rate,
+      };
+      await onAddWorkLog(logData);
+    }
+
+    setShowBulkSaleModal(false);
+  };
+
+  const liveBulkTotalAmount = (Number(bulkQuantity) || 0) * (Number(bulkPricePerKg) || 0);
+  const matchingTypePlots = nonLivestockActiveCrops.filter(c => c.type.trim().toLowerCase() === bulkCropType.trim().toLowerCase());
+  const isBulkCardamom = bulkCropType.toLowerCase().includes('cardamom') || bulkCropType.toLowerCase().includes('cardomom') || bulkCropType.includes('ഏല');
+  const isBulkPepper = bulkCropType.toLowerCase().includes('pepper') || bulkCropType.includes('കുരുമുളക്');
   
   const totalExpenses = workLogs.reduce((sum, log) => sum + log.totalCost, 0);
   const totalRevenue = workLogs.reduce((sum, log) => sum + (log.income || 0), 0);
@@ -290,11 +412,20 @@ export default function Dashboard({ crops, workLogs, pesticideLogs, onSelectCrop
           <Text style={styles.cropListTitle} numberOfLines={1}>
             {language === 'ml' ? 'വിളവുകളുടെ വിവരങ്ങൾ' : 'My Crop Cycles'}
           </Text>
-          <TouchableOpacity style={styles.quickAddBtn} onPress={openAddModal}>
-            <Text style={styles.quickAddBtnText}>
-              ➕ {t.addCrop}
-            </Text>
-          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {onAddWorkLog && nonLivestockActiveCrops.length > 0 && (
+              <TouchableOpacity style={[styles.quickAddBtn, { backgroundColor: '#2e7d32' }]} onPress={openBulkSaleModal}>
+                <Text style={styles.quickAddBtnText}>
+                  💰 {t.recordBulkSale || 'Record Sale'}
+                </Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity style={styles.quickAddBtn} onPress={openAddModal}>
+              <Text style={styles.quickAddBtnText}>
+                ➕ {t.addCrop}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Search Bar */}
@@ -393,23 +524,28 @@ export default function Dashboard({ crops, workLogs, pesticideLogs, onSelectCrop
               
               <Text style={styles.inputLabel}>{t.cropTypeLabel}</Text>
               <View style={styles.pickerContainer}>
-                {['Pepper', 'Cardamom'].map(chipType => {
-                  const displayLabel = chipType === 'Pepper' ? (language === 'ml' ? 'കുരുമുളക്' : 'Pepper') : (language === 'ml' ? 'ഏലം' : 'Cardamom');
-                  const val = chipType === 'Cardamom' ? (language === 'ml' ? 'ഏലം' : 'Cardamom') : (language === 'ml' ? 'കുരുമുളക്' : 'Pepper');
+                {COMMON_CROP_TYPES.map(cropItem => {
+                  const displayLabel = language === 'ml' ? cropItem.ml : cropItem.en;
+                  const isSelected = type.toLowerCase() === cropItem.en.toLowerCase() || type === cropItem.ml;
                   return (
                     <TouchableOpacity
-                      key={chipType}
-                      style={[styles.pickerChip, type === val && styles.pickerChipActive]}
-                      onPress={() => setType(val)}
+                      key={cropItem.en}
+                      style={[styles.pickerChip, isSelected && styles.pickerChipActive]}
+                      onPress={() => setType(displayLabel)}
                     >
-                      <Text style={[styles.pickerChipText, type === val && styles.pickerChipTextActive]}>
+                      <Text style={[styles.pickerChipText, isSelected && styles.pickerChipTextActive]}>
                         {displayLabel}
                       </Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
-              <TextInput style={styles.input} placeholder={language === 'ml' ? 'ഉദാ: കുരുമുളക്, ഏലം' : 'e.g. Pepper, Cardamom'} value={type} onChangeText={setType} />
+              <TextInput 
+                style={styles.input} 
+                placeholder={language === 'ml' ? 'മറ്റ് വിളയുടെ പേര് നൽകുക (ഉദാ: ഇഞ്ചി, കാപ്പി...)' : 'Type custom crop type (e.g. Coffee, Ginger...)'} 
+                value={type} 
+                onChangeText={setType} 
+              />
               
               <Text style={styles.inputLabel}>{t.varietyLabel}</Text>
               <TextInput style={styles.input} placeholder={language === 'ml' ? 'ഉദാ: പന്നിയൂർ-1, ഞള്ളാനി' : 'e.g. Panniyur-1, NJallani'} value={variety} onChangeText={setVariety} />
@@ -442,6 +578,220 @@ export default function Dashboard({ crops, workLogs, pesticideLogs, onSelectCrop
               </TouchableOpacity>
               <TouchableOpacity style={[styles.modalBtn, styles.saveBtn]} onPress={handleSubmit}>
                 <Text style={styles.saveBtnText}>{t.saveCrop}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Record Bulk Commodity Sale Modal */}
+      <Modal 
+        visible={showBulkSaleModal} 
+        animationType="slide" 
+        transparent={true}
+        onRequestClose={() => setShowBulkSaleModal(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.modalOverlay}
+        >
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>💰 {t.recordBulkSale}</Text>
+            
+            <ScrollView style={styles.modalForm}>
+              {/* Crop Type / Commodity Selector */}
+              <Text style={styles.inputLabel}>{t.selectCropType}</Text>
+              {availableCropTypes.length > 0 ? (
+                <View style={styles.pickerContainer}>
+                  {availableCropTypes.map(cType => {
+                    const isSelected = bulkCropType.toLowerCase() === cType.toLowerCase();
+                    return (
+                      <TouchableOpacity
+                        key={cType}
+                        style={[styles.pickerChip, isSelected && styles.pickerChipActive]}
+                        onPress={() => handleSelectBulkType(cType)}
+                      >
+                        <Text style={[styles.pickerChipText, isSelected && styles.pickerChipTextActive]}>
+                          {cType}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {/* Matching Plots Multi-Select Checkboxes */}
+              {matchingTypePlots.length > 0 ? (
+                <View style={styles.plotsSelectContainer}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <Text style={[styles.inputLabel, { marginBottom: 0, color: '#1b3a1e' }]}>
+                      🌾 {t.selectPlotsInvolved}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => {
+                        if (bulkSelectedPlotIds.length === matchingTypePlots.length) {
+                          setBulkSelectedPlotIds(matchingTypePlots.slice(0, 1).map(p => p.id));
+                        } else {
+                          setBulkSelectedPlotIds(matchingTypePlots.map(p => p.id));
+                        }
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: '#2e7d32', fontWeight: '700' }}>
+                        {bulkSelectedPlotIds.length === matchingTypePlots.length
+                          ? (language === 'ml' ? 'ഒരെണ്ണം മാത്രം' : 'Only First')
+                          : t.selectAllPlots}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={{ fontSize: 11, color: '#555555', marginBottom: 8 }}>
+                    {language === 'ml'
+                      ? 'വിൽപ്പന തുക തിരഞ്ഞെടുത്ത എല്ലാ കൃഷിസ്ഥലങ്ങളിലേക്കും തുല്യമായി വിഭജിക്കപ്പെടും.'
+                      : 'Total sale amount and kg will be split equally across selected plots.'}
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {matchingTypePlots.map(p => {
+                      const isChecked = bulkSelectedPlotIds.includes(p.id);
+                      return (
+                        <TouchableOpacity
+                          key={p.id}
+                          style={[
+                            styles.plotSelectChip,
+                            isChecked && styles.plotSelectChipActive
+                          ]}
+                          onPress={() => {
+                            if (isChecked) {
+                              if (bulkSelectedPlotIds.length > 1) {
+                                setBulkSelectedPlotIds(bulkSelectedPlotIds.filter(id => id !== p.id));
+                              } else {
+                                Alert.alert(language === 'ml' ? 'ശ്രദ്ധിക്കുക' : 'Notice', t.atLeastOnePlot);
+                              }
+                            } else {
+                              setBulkSelectedPlotIds([...bulkSelectedPlotIds, p.id]);
+                            }
+                          }}
+                        >
+                          <Text style={[styles.plotSelectChipText, isChecked && styles.plotSelectChipTextActive]}>
+                            {isChecked ? '✓ ' : '+ '}{p.name} {p.field ? `(${p.field})` : ''}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : (
+                <Text style={{ fontSize: 12, color: '#d32f2f', marginBottom: 12 }}>
+                  {language === 'ml' ? 'സജീവമായ തോട്ടങ്ങൾ കണ്ടെത്തിയില്ല.' : 'No active plots found for this crop.'}
+                </Text>
+              )}
+
+              {/* Selling Item Name */}
+              <Text style={styles.inputLabel}>{t.sellingItem}</Text>
+              <TextInput 
+                style={styles.input} 
+                placeholder={language === 'ml' ? 'ഉദാ: കുരുമുളക് വിറ്റത്, ഏലക്ക' : 'e.g. Bulk Black Pepper, Cardamom'} 
+                value={bulkItem} 
+                onChangeText={setBulkItem} 
+              />
+
+              {/* Quantity & Rate */}
+              <View style={styles.row}>
+                <View style={styles.col}>
+                  <Text style={styles.inputLabel}>{t.quantitySold}</Text>
+                  <TextInput 
+                    style={styles.input} 
+                    keyboardType="numeric" 
+                    placeholder="e.g. 100" 
+                    value={bulkQuantity} 
+                    onChangeText={setBulkQuantity} 
+                  />
+                </View>
+                <View style={styles.col}>
+                  <Text style={styles.inputLabel}>{t.pricePerKg}</Text>
+                  <TextInput 
+                    style={styles.input} 
+                    keyboardType="numeric" 
+                    placeholder="e.g. 650" 
+                    value={bulkPricePerKg} 
+                    onChangeText={setBulkPricePerKg} 
+                  />
+                </View>
+              </View>
+
+              {/* Optional Cardamom raw yield */}
+              {isBulkCardamom && (
+                <View style={styles.row}>
+                  <View style={styles.col}>
+                    <Text style={styles.inputLabel}>{t.rawWeightOptional}</Text>
+                    <TextInput 
+                      style={styles.input} 
+                      keyboardType="numeric" 
+                      placeholder={t.rawWeightPlaceholder} 
+                      value={bulkRawYield} 
+                      onChangeText={setBulkRawYield} 
+                    />
+                  </View>
+                  <View style={styles.col} />
+                </View>
+              )}
+
+              {/* Optional Processing / Drying Charge */}
+              {(isBulkPepper || isBulkCardamom) && (
+                <View style={styles.row}>
+                  <View style={styles.col}>
+                    <Text style={styles.inputLabel}>{t.processingCharge}</Text>
+                    <TextInput 
+                      style={styles.input} 
+                      keyboardType="numeric" 
+                      placeholder={t.processingChargePlaceholder} 
+                      value={bulkProcessingCharge} 
+                      onChangeText={setBulkProcessingCharge} 
+                    />
+                  </View>
+                  <View style={styles.col} />
+                </View>
+              )}
+
+              {/* Auto Calculated Preview */}
+              <View style={[styles.autoCalcBox, { backgroundColor: '#e8f5e9', borderColor: '#c8e6c9' }]}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={[styles.autoCalcLabel, { color: '#2e7d32' }]}>{t.totalAmount}</Text>
+                  <Text style={[styles.autoCalcVal, { color: '#2e7d32' }]}>₹{liveBulkTotalAmount.toLocaleString('en-US')}</Text>
+                </View>
+                {bulkSelectedPlotIds.length > 1 && (
+                  <View style={{ borderTopWidth: 1, borderTopColor: '#c8e6c9', marginTop: 6, paddingTop: 6, flexDirection: 'row', justifyContent: 'space-between' }}>
+                    <Text style={{ fontSize: 12, color: '#2e7d32', fontWeight: '600' }}>
+                      📊 {t.splitPerPlot} ({bulkSelectedPlotIds.length} {language === 'ml' ? 'തോട്ടങ്ങൾ' : 'Plots'}):
+                    </Text>
+                    <Text style={{ fontSize: 12, color: '#2e7d32', fontWeight: '800' }}>
+                      ₹{(liveBulkTotalAmount / bulkSelectedPlotIds.length).toLocaleString('en-US', { maximumFractionDigits: 0 })} ({((Number(bulkQuantity) || 0) / bulkSelectedPlotIds.length).toFixed(1)} kg)
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              <Text style={styles.inputLabel}>{t.date}</Text>
+              <CustomDatePicker 
+                value={bulkDate} 
+                onChange={setBulkDate} 
+                language={language} 
+              />
+
+              <Text style={styles.inputLabel}>{t.notes}</Text>
+              <TextInput 
+                style={[styles.input, styles.textArea]} 
+                multiline={true} 
+                placeholder={language === 'ml' ? 'വ്യാപാരിയുടെ പേര്, ബിൽ നമ്പർ...' : 'Trader name, invoice notes...'} 
+                value={bulkNotes} 
+                onChangeText={setBulkNotes} 
+              />
+            </ScrollView>
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity style={[styles.modalBtn, styles.cancelBtn]} onPress={() => setShowBulkSaleModal(false)}>
+                <Text style={styles.cancelBtnText}>{t.cancel}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.modalBtn, styles.saveBtn, { backgroundColor: '#2e7d32' }]} onPress={handleBulkSaleSubmit}>
+                <Text style={styles.saveBtnText}>💰 {t.recordBulkSale || 'Record Sale'}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -917,5 +1267,59 @@ const styles = StyleSheet.create({
   pickerChipTextActive: {
     color: '#fff',
     fontWeight: '700',
+  },
+  plotsSelectContainer: {
+    backgroundColor: '#f1f8e9',
+    padding: 10,
+    borderRadius: 8,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#c8e6c9',
+  },
+  plotSelectChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#a5d6a7',
+    backgroundColor: '#ffffff',
+  },
+  plotSelectChipActive: {
+    backgroundColor: '#2e7d32',
+    borderColor: '#2e7d32',
+  },
+  plotSelectChipText: {
+    fontSize: 12,
+    color: '#2e7d32',
+    fontWeight: '600',
+  },
+  plotSelectChipTextActive: {
+    color: '#ffffff',
+    fontWeight: '700',
+  },
+  autoCalcBox: {
+    backgroundColor: '#f1f5f1',
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#e2e8e2',
+  },
+  autoCalcLabel: {
+    fontSize: 12,
+    color: '#555',
+    fontWeight: '600',
+  },
+  autoCalcVal: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#1b3a1e',
+  },
+  row: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  col: {
+    width: '48%',
   },
 });
