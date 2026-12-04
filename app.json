@@ -25,7 +25,14 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "GreenTracker - Farm & Crop Monitor",
+      "shortName": "GreenTracker",
+      "themeColor": "#16a34a",
+      "backgroundColor": "#ffffff",
+      "display": "standalone",
+      "orientation": "portrait",
+      "startUrl": "/"
     },
     "plugins": [
       "expo-sharing",
