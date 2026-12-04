@@ -40,6 +40,7 @@ export interface WorkLog {
   totalCost: number;
   notes: string;
   manureName?: string;
+  pesticideLogId?: string;
   yieldKg?: number;
   rawYieldKg?: number;
   processingCharge?: number;

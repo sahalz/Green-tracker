@@ -15,8 +15,10 @@ interface CropsTabProps {
   selectedCrop: Crop | null;
   onSelectCrop: (crop: Crop | null) => void;
   onAddWorkLog: (log: Omit<WorkLog, 'id' | 'totalCost'>) => Promise<any>;
+  onUpdateWorkLog?: (log: WorkLog) => Promise<any>;
   onDeleteWorkLog: (id: string) => Promise<any>;
   onAddPesticideLog: (log: Omit<PesticideLog, 'id'>) => Promise<any>;
+  onUpdatePesticideLog?: (log: PesticideLog) => Promise<any>;
   onDeletePesticideLog: (id: string) => Promise<any>;
   onAddLaborPayment?: (payment: Omit<LaborPayment, 'id'>) => Promise<any>;
   onDeleteLaborPayment?: (id: string) => Promise<any>;
@@ -40,8 +42,10 @@ export default function CropsTab({
   selectedCrop,
   onSelectCrop,
   onAddWorkLog,
+  onUpdateWorkLog,
   onDeleteWorkLog,
   onAddPesticideLog,
+  onUpdatePesticideLog,
   onDeletePesticideLog,
   onAddLaborPayment,
   onDeleteLaborPayment,
@@ -101,6 +105,7 @@ export default function CropsTab({
 
   // Earnings Form States
   const [showEarningsModal, setShowEarningsModal] = useState(false);
+  const [earningsSelectedPlotIds, setEarningsSelectedPlotIds] = useState<string[]>([]);
   const [earningsItem, setEarningsItem] = useState<string>('');
   const [earningsQuantity, setEarningsQuantity] = useState<string>('');
   const [earningsRawYield, setEarningsRawYield] = useState<string>('');
@@ -108,6 +113,10 @@ export default function CropsTab({
   const [earningsDate, setEarningsDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [earningsNotes, setEarningsNotes] = useState<string>('');
   const [earningsProcessingCharge, setEarningsProcessingCharge] = useState<string>('');
+
+  // Editing State
+  const [editingWorkLogId, setEditingWorkLogId] = useState<string | null>(null);
+  const [editingPesticideLogId, setEditingPesticideLogId] = useState<string | null>(null);
 
   // Livestock placeholder states to satisfy compilation
   const [workMalesCount, setWorkMalesCount] = useState<string>('');
@@ -155,6 +164,12 @@ export default function CropsTab({
                    workActivity.trim().includes('ഉണക്കൽ');
 
   const isHarvestingOrCuring = isHarvesting || isCuring;
+
+  const sameTypePlots = crops.filter(c => 
+    c.stage !== 'Archived' &&
+    c.type.trim().toLowerCase() === selectedCrop.type.trim().toLowerCase() &&
+    !(c.type.toLowerCase().includes('goat') || c.type.includes('ആട്') || c.type.toLowerCase().includes('fish') || c.type.includes('മത്സ്യം'))
+  );
 
   const cropWorkLogs = workLogs.filter(w => w.cropId === selectedCrop.id);
   const cropPestLogs = pesticideLogs.filter(p => (p.cropIds || []).includes(selectedCrop.id));
@@ -311,7 +326,12 @@ export default function CropsTab({
       income: isHarvesting ? (Number(workIncome) || undefined) : undefined,
     };
 
-    await onAddWorkLog(logData);
+    if (editingWorkLogId && onUpdateWorkLog) {
+      await onUpdateWorkLog({ ...logData, id: editingWorkLogId, totalCost: calculatedLaborCost + (Number(workMaterialCost) || 0) });
+      setEditingWorkLogId(null);
+    } else {
+      await onAddWorkLog(logData);
+    }
 
     setShowWorkLogModal(false);
     
@@ -358,7 +378,12 @@ export default function CropsTab({
       laborCostPerWorker: costPerWorkerNum,
     };
 
-    await onAddWorkLog(logData);
+    if (editingWorkLogId && onUpdateWorkLog) {
+      await onUpdateWorkLog({ ...logData, id: editingWorkLogId, totalCost: calculatedLaborCost + materialCostNum });
+      setEditingWorkLogId(null);
+    } else {
+      await onAddWorkLog(logData);
+    }
     setShowManureLogModal(false);
 
     // Reset manure log form
@@ -400,7 +425,12 @@ export default function CropsTab({
       requiresReminder: sprayRequiresReminder,
     };
 
-    await onAddPesticideLog(logData);
+    if (editingPesticideLogId && onUpdatePesticideLog) {
+      await onUpdatePesticideLog({ ...logData, id: editingPesticideLogId });
+      setEditingPesticideLogId(null);
+    } else {
+      await onAddPesticideLog(logData);
+    }
     setShowSprayLogModal(false);
 
     // Reset spray form
@@ -485,25 +515,58 @@ export default function CropsTab({
       const qty = Number(earningsQuantity) || 0;
       const rate = Number(earningsPricePerKg) || 0;
       const calculatedIncome = qty * rate;
+      const rawVal = isCardamom && earningsRawYield ? Number(earningsRawYield) : undefined;
+      const procVal = (isPepper || isCardamom) && earningsProcessingCharge ? Number(earningsProcessingCharge) : undefined;
 
-      const logData = {
-        cropId: selectedCrop.id,
-        activityType: 'Revenue',
-        date: earningsDate,
-        durationMinutes: 0,
-        laborCost: 0,
-        materialCost: 0,
-        equipmentCost: 0,
-        notes: earningsNotes.trim(),
-        manureName: earningsItem.trim(),
-        yieldKg: qty,
-        rawYieldKg: isCardamom ? (Number(earningsRawYield) || undefined) : undefined,
-        processingCharge: (isPepper || isCardamom) ? (Number(earningsProcessingCharge) || undefined) : undefined,
-        income: calculatedIncome,
-        pricePerKg: rate,
-      };
+      if (editingWorkLogId && onUpdateWorkLog) {
+        const logData = {
+          cropId: selectedCrop.id,
+          activityType: 'Revenue',
+          date: earningsDate,
+          durationMinutes: 0,
+          laborCost: 0,
+          materialCost: 0,
+          equipmentCost: 0,
+          notes: earningsNotes.trim(),
+          manureName: earningsItem.trim(),
+          yieldKg: qty,
+          rawYieldKg: rawVal,
+          processingCharge: procVal,
+          income: calculatedIncome,
+          pricePerKg: rate,
+          id: editingWorkLogId,
+        };
+        await onUpdateWorkLog(logData as any);
+        setEditingWorkLogId(null);
+      } else {
+        const targetPlotIds = earningsSelectedPlotIds.length > 0 ? earningsSelectedPlotIds : [selectedCrop.id];
+        const count = targetPlotIds.length;
 
-      await onAddWorkLog(logData);
+        for (const pid of targetPlotIds) {
+          const splitSuffix = count > 1 
+            ? ` [${language === 'ml' ? 'മൊത്ത വിൽപ്പന പങ്ക്' : 'Bulk Sale Split'}: ${qty}kg @ ₹${rate}/kg (${count} ${language === 'ml' ? 'തോട്ടങ്ങൾ' : 'plots'})]`
+            : '';
+
+          const logData = {
+            cropId: pid,
+            activityType: 'Revenue',
+            date: earningsDate,
+            durationMinutes: 0,
+            laborCost: 0,
+            materialCost: 0,
+            equipmentCost: 0,
+            notes: (earningsNotes.trim() + splitSuffix).trim(),
+            manureName: earningsItem.trim(),
+            yieldKg: qty / count,
+            rawYieldKg: rawVal ? rawVal / count : undefined,
+            processingCharge: procVal ? procVal / count : undefined,
+            income: calculatedIncome / count,
+            pricePerKg: rate,
+          };
+
+          await onAddWorkLog(logData);
+        }
+      }
       setShowEarningsModal(false);
 
       // Reset crops form
@@ -514,7 +577,60 @@ export default function CropsTab({
       setEarningsPricePerKg('');
       setEarningsNotes('');
       setEarningsDate(new Date().toISOString().split('T')[0]);
+      setEarningsSelectedPlotIds([]);
     }
+  };
+
+  const handleEditWorkLog = (log: WorkLog) => {
+    setEditingWorkLogId(log.id);
+    if (log.activityType === 'Adding Manure') {
+      setManureLogName(log.manureName || '');
+      setManureLogQty(log.yieldKg ? String(log.yieldKg) : '');
+      setManureLogCost(String(log.materialCost || 0));
+      setManureLogWorkers(log.noOfWorkers ? String(log.noOfWorkers) : '');
+      setManureLogLaborCost(log.laborCostPerWorker ? String(log.laborCostPerWorker) : '');
+      setManureLogDate(log.date);
+      setManureLogNotes(log.notes || '');
+      setShowManureLogModal(true);
+    } else if (log.activityType === 'Revenue') {
+      setEarningsItem(log.manureName || '');
+      setEarningsQuantity(log.yieldKg ? String(log.yieldKg) : '');
+      setEarningsPricePerKg(log.pricePerKg ? String(log.pricePerKg) : '');
+      setEarningsRawYield(log.rawYieldKg ? String(log.rawYieldKg) : '');
+      setEarningsProcessingCharge(log.processingCharge ? String(log.processingCharge) : '');
+      setEarningsDate(log.date);
+      setEarningsNotes(log.notes || '');
+      setEarningsSelectedPlotIds([log.cropId]);
+      setShowEarningsModal(true);
+    } else {
+      setWorkActivity(log.activityType);
+      setWorkWorkers(log.noOfWorkers ? String(log.noOfWorkers) : '');
+      setWorkLaborCostPerWorker(log.laborCostPerWorker ? String(log.laborCostPerWorker) : '');
+      setWorkMaterialCost(log.materialCost ? String(log.materialCost) : '');
+      setWorkYield(log.yieldKg ? String(log.yieldKg) : '');
+      setWorkRawYield(log.rawYieldKg ? String(log.rawYieldKg) : '');
+      setWorkIncome(log.income ? String(log.income) : '');
+      setWorkDate(log.date);
+      setWorkNotes(log.notes || '');
+      setShowWorkLogModal(true);
+    }
+  };
+
+  const handleEditPesticideLog = (pest: PesticideLog) => {
+    setEditingPesticideLogId(pest.id);
+    setSprayPesticideName(pest.pesticideName);
+    setSprayTargetPest(pest.targetPest || '');
+    setSprayActiveIngredient(pest.activeIngredient || '');
+    setSprayDosage(pest.dosage);
+    setSprayQuantity(pest.appliedQuantity);
+    setSprayDate(pest.date);
+    setSprayWithholdingDays(pest.withholdingDays ? String(pest.withholdingDays) : '');
+    setSprayReentryHours(pest.reentryHours ? String(pest.reentryHours) : '');
+    setSprayWorkers(pest.noOfWorkers ? String(pest.noOfWorkers) : '');
+    setSprayLaborCostPerWorker(pest.laborCostPerWorker ? String(pest.laborCostPerWorker) : '');
+    setSprayPesticideCost(pest.cost ? String(pest.cost) : '');
+    setSprayRequiresReminder(pest.requiresReminder !== false);
+    setShowSprayLogModal(true);
   };
 
   // Dynamic calculations for preview in UI
@@ -1012,7 +1128,13 @@ export default function CropsTab({
                 <TouchableOpacity style={[styles.detailActionBtn, { backgroundColor: '#4caf50' }]} onPress={() => setShowInputChoiceModal(true)}>
                   <Text style={styles.detailActionBtnText}>🧪 {t.sprayOrManure}</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={[styles.detailActionBtn, { backgroundColor: '#2e7d32' }]} onPress={() => setShowEarningsModal(true)}>
+                <TouchableOpacity 
+                  style={[styles.detailActionBtn, { backgroundColor: '#2e7d32' }]} 
+                  onPress={() => {
+                    setEarningsSelectedPlotIds([selectedCrop.id]);
+                    setShowEarningsModal(true);
+                  }}
+                >
                   <Text style={styles.detailActionBtnText}>💰 {t.addEarnings}</Text>
                 </TouchableOpacity>
               </View>
@@ -1124,9 +1246,14 @@ export default function CropsTab({
                             {t.laborCost}: ₹{log.laborCost} | {language === 'ml' ? 'സാധനങ്ങൾ' : 'Mat'}: ₹{log.materialCost}
                           </Text>
                         )}
-                        <TouchableOpacity style={styles.miniDeleteBtn} onPress={() => onDeleteWorkLog(log.id)}>
-                          <Text style={styles.miniDeleteBtnText}>{language === 'ml' ? 'ഡിലീറ്റ്' : 'Delete'}</Text>
-                        </TouchableOpacity>
+                        <View style={{ flexDirection: 'row', gap: 6 }}>
+                          <TouchableOpacity style={styles.miniEditBtn} onPress={() => handleEditWorkLog(log)}>
+                            <Text style={styles.miniEditBtnText}>✏️ {t.edit}</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={styles.miniDeleteBtn} onPress={() => onDeleteWorkLog(log.id)}>
+                            <Text style={styles.miniDeleteBtnText}>{language === 'ml' ? 'ഡിലീറ്റ്' : 'Delete'}</Text>
+                          </TouchableOpacity>
+                        </View>
                       </View>
                     </View>
                   </View>
@@ -1184,9 +1311,14 @@ export default function CropsTab({
                         </View>
                       ) : null}
                     </View>
-                    <TouchableOpacity style={styles.miniDeleteBtn} onPress={() => onDeletePesticideLog(pest.id)}>
-                      <Text style={styles.miniDeleteBtnText}>{language === 'ml' ? 'ഒഴിവാക്കുക' : 'Delete Spray'}</Text>
-                    </TouchableOpacity>
+                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
+                      <TouchableOpacity style={styles.miniEditBtn} onPress={() => handleEditPesticideLog(pest)}>
+                        <Text style={styles.miniEditBtnText}>✏️ {t.edit}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={styles.miniDeleteBtn} onPress={() => onDeletePesticideLog(pest.id)}>
+                        <Text style={styles.miniDeleteBtnText}>{language === 'ml' ? 'ഒഴിവാക്കുക' : 'Delete Spray'}</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 ))}
               </>
@@ -1207,7 +1339,10 @@ export default function CropsTab({
         visible={showWorkLogModal} 
         animationType="slide" 
         transparent={true}
-        onRequestClose={() => setShowWorkLogModal(false)}
+        onRequestClose={() => {
+          setEditingWorkLogId(null);
+          setShowWorkLogModal(false);
+        }}
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
@@ -1215,9 +1350,11 @@ export default function CropsTab({
         >
           <View style={styles.modalContent}>
             <Text style={styles.modalTitle}>
-              {isGoat 
-                ? (language === 'ml' ? 'ചെമ്മരിയാട് ഫാം വിവരങ്ങൾ രേഖപ്പെടുത്തുക' : 'Record Sheep Farm Activity') 
-                : t.logWork
+              {editingWorkLogId 
+                ? t.editActivity
+                : (isGoat 
+                    ? (language === 'ml' ? 'ചെമ്മരിയാട് ഫാം വിവരങ്ങൾ രേഖപ്പെടുത്തുക' : 'Record Sheep Farm Activity') 
+                    : t.logWork)
               }
             </Text>
             
@@ -1475,11 +1612,14 @@ export default function CropsTab({
             </ScrollView>
 
             <View style={styles.modalActions}>
-              <TouchableOpacity style={[styles.modalBtn, styles.cancelBtn]} onPress={() => setShowWorkLogModal(false)}>
+              <TouchableOpacity style={[styles.modalBtn, styles.cancelBtn]} onPress={() => {
+                setEditingWorkLogId(null);
+                setShowWorkLogModal(false);
+              }}>
                 <Text style={styles.cancelBtnText}>{t.cancel}</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[styles.modalBtn, styles.saveBtn]} onPress={handleAddWorkLogSubmit}>
-                <Text style={styles.saveBtnText}>{t.logActivity}</Text>
+                <Text style={styles.saveBtnText}>{editingWorkLogId ? t.updateRecord : t.logActivity}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -1491,14 +1631,17 @@ export default function CropsTab({
         visible={showSprayLogModal} 
         animationType="slide" 
         transparent={true}
-        onRequestClose={() => setShowSprayLogModal(false)}
+        onRequestClose={() => {
+          setEditingPesticideLogId(null);
+          setShowSprayLogModal(false);
+        }}
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={styles.modalOverlay}
         >
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>{t.sprayLog}</Text>
+            <Text style={styles.modalTitle}>{editingPesticideLogId ? t.editSpray : t.sprayLog}</Text>
             
             <ScrollView style={styles.modalForm}>
               <Text style={styles.inputLabel}>{t.pesticideProductName}</Text>
@@ -1664,11 +1807,14 @@ export default function CropsTab({
             </ScrollView>
 
             <View style={styles.modalActions}>
-              <TouchableOpacity style={[styles.modalBtn, styles.cancelBtn]} onPress={() => setShowSprayLogModal(false)}>
+              <TouchableOpacity style={[styles.modalBtn, styles.cancelBtn]} onPress={() => {
+                setEditingPesticideLogId(null);
+                setShowSprayLogModal(false);
+              }}>
                 <Text style={styles.cancelBtnText}>{t.cancel}</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[styles.modalBtn, styles.saveBtn]} onPress={handleAddSprayLogSubmit}>
-                <Text style={styles.saveBtnText}>{t.recordSprayBtn}</Text>
+                <Text style={styles.saveBtnText}>{editingPesticideLogId ? t.updateRecord : t.recordSprayBtn}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -1680,7 +1826,10 @@ export default function CropsTab({
         visible={showEarningsModal} 
         animationType="slide" 
         transparent={true}
-        onRequestClose={() => setShowEarningsModal(false)}
+        onRequestClose={() => {
+          setEditingWorkLogId(null);
+          setShowEarningsModal(false);
+        }}
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
@@ -1688,9 +1837,11 @@ export default function CropsTab({
         >
           <View style={styles.modalContent}>
             <Text style={styles.modalTitle}>
-              {isGoat 
-                ? (language === 'ml' ? 'ആടുകളെ വിറ്റ വിവരം രേഖപ്പെടുത്തുക' : 'Record Goat Sales')
-                : t.addEarnings
+              {editingWorkLogId
+                ? (language === 'ml' ? 'വരുമാനം / വിൽപ്പന തിരുത്തുക' : 'Edit Sale / Earnings')
+                : (isGoat 
+                    ? (language === 'ml' ? 'ആടുകളെ വിറ്റ വിവരം രേഖപ്പെടുത്തുക' : 'Record Goat Sales')
+                    : t.addEarnings)
               }
             </Text>
             
@@ -1705,6 +1856,65 @@ export default function CropsTab({
                 value={earningsItem} 
                 onChangeText={setEarningsItem} 
               />
+
+              {!isGoat && sameTypePlots.length > 1 && (
+                <View style={styles.plotsSelectContainer}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <Text style={[styles.inputLabel, { marginBottom: 0, color: '#1b3a1e' }]}>
+                      🌾 {t.selectPlotsInvolved}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => {
+                        if (earningsSelectedPlotIds.length === sameTypePlots.length) {
+                          setEarningsSelectedPlotIds([selectedCrop.id]);
+                        } else {
+                          setEarningsSelectedPlotIds(sameTypePlots.map(p => p.id));
+                        }
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: '#2e7d32', fontWeight: '700' }}>
+                        {earningsSelectedPlotIds.length === sameTypePlots.length
+                          ? (language === 'ml' ? 'ഈ തോട്ടം മാത്രം' : 'Only This Plot')
+                          : t.selectAllPlots}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={{ fontSize: 11, color: '#555555', marginBottom: 8 }}>
+                    {language === 'ml'
+                      ? 'തിരഞ്ഞെടുത്ത എല്ലാ കൃഷിസ്ഥലങ്ങളിലേക്കും വരുമാനവും അളവും തുല്യമായി വിഭജിക്കപ്പെടും.'
+                      : 'Total sale amount and kg will be split equally across selected plots.'}
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {sameTypePlots.map(p => {
+                      const isChecked = earningsSelectedPlotIds.includes(p.id);
+                      return (
+                        <TouchableOpacity
+                          key={p.id}
+                          style={[
+                            styles.plotSelectChip,
+                            isChecked && styles.plotSelectChipActive
+                          ]}
+                          onPress={() => {
+                            if (isChecked) {
+                              if (earningsSelectedPlotIds.length > 1) {
+                                setEarningsSelectedPlotIds(earningsSelectedPlotIds.filter(id => id !== p.id));
+                              } else {
+                                Alert.alert(language === 'ml' ? 'ശ്രദ്ധിക്കുക' : 'Notice', t.atLeastOnePlot);
+                              }
+                            } else {
+                              setEarningsSelectedPlotIds([...earningsSelectedPlotIds, p.id]);
+                            }
+                          }}
+                        >
+                          <Text style={[styles.plotSelectChipText, isChecked && styles.plotSelectChipTextActive]}>
+                            {isChecked ? '✓ ' : '+ '}{p.name} {p.field ? `(${p.field})` : ''}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
 
               {isGoat ? (
                 <>
@@ -1812,8 +2022,20 @@ export default function CropsTab({
 
                   {/* Auto Calculated Preview */}
                   <View style={[styles.autoCalcBox, { backgroundColor: '#e8f5e9', borderColor: '#c8e6c9' }]}>
-                    <Text style={[styles.autoCalcLabel, { color: '#2e7d32' }]}>{t.totalAmount}</Text>
-                    <Text style={[styles.autoCalcVal, { color: '#2e7d32' }]}>₹{liveEarningsTotalAmount.toLocaleString('en-US')}</Text>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={[styles.autoCalcLabel, { color: '#2e7d32' }]}>{t.totalAmount}</Text>
+                      <Text style={[styles.autoCalcVal, { color: '#2e7d32' }]}>₹{liveEarningsTotalAmount.toLocaleString('en-US')}</Text>
+                    </View>
+                    {!isGoat && earningsSelectedPlotIds.length > 1 && (
+                      <View style={{ borderTopWidth: 1, borderTopColor: '#c8e6c9', marginTop: 6, paddingTop: 6, flexDirection: 'row', justifyContent: 'space-between' }}>
+                        <Text style={{ fontSize: 12, color: '#2e7d32', fontWeight: '600' }}>
+                          📊 {t.splitPerPlot} ({earningsSelectedPlotIds.length} {language === 'ml' ? 'തോട്ടങ്ങൾ' : 'Plots'}):
+                        </Text>
+                        <Text style={{ fontSize: 12, color: '#2e7d32', fontWeight: '800' }}>
+                          ₹{(liveEarningsTotalAmount / earningsSelectedPlotIds.length).toLocaleString('en-US', { maximumFractionDigits: 0 })} ({((Number(earningsQuantity) || 0) / earningsSelectedPlotIds.length).toFixed(1)} kg)
+                        </Text>
+                      </View>
+                    )}
                   </View>
                 </>
               )}
@@ -1830,11 +2052,19 @@ export default function CropsTab({
             </ScrollView>
 
             <View style={styles.modalActions}>
-              <TouchableOpacity style={[styles.modalBtn, styles.cancelBtn]} onPress={() => setShowEarningsModal(false)}>
+              <TouchableOpacity style={[styles.modalBtn, styles.cancelBtn]} onPress={() => {
+                setEditingWorkLogId(null);
+                setShowEarningsModal(false);
+              }}>
                 <Text style={styles.cancelBtnText}>{t.cancel}</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[styles.modalBtn, styles.saveBtn, { backgroundColor: '#2e7d32' }]} onPress={handleAddEarningsSubmit}>
-                <Text style={styles.saveBtnText}>{isGoat ? (language === 'ml' ? 'വിൽപ്പന രേഖപ്പെടുത്തുക' : 'Record Sale') : t.addEarnings}</Text>
+                <Text style={styles.saveBtnText}>
+                  {editingWorkLogId 
+                    ? t.updateRecord 
+                    : (isGoat ? (language === 'ml' ? 'വിൽപ്പന രേഖപ്പെടുത്തുക' : 'Record Sale') : t.addEarnings)
+                  }
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -1888,14 +2118,17 @@ export default function CropsTab({
         visible={showManureLogModal} 
         animationType="slide" 
         transparent={true}
-        onRequestClose={() => setShowManureLogModal(false)}
+        onRequestClose={() => {
+          setEditingWorkLogId(null);
+          setShowManureLogModal(false);
+        }}
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={styles.modalOverlay}
         >
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>{t.recordManureMenu}</Text>
+            <Text style={styles.modalTitle}>{editingWorkLogId ? t.editManure : t.recordManureMenu}</Text>
             
             <ScrollView style={styles.modalForm}>
               <Text style={styles.inputLabel}>{t.manureNameLabel}</Text>
@@ -1975,11 +2208,14 @@ export default function CropsTab({
             </ScrollView>
 
             <View style={styles.modalActions}>
-              <TouchableOpacity style={[styles.modalBtn, styles.cancelBtn]} onPress={() => setShowManureLogModal(false)}>
+              <TouchableOpacity style={[styles.modalBtn, styles.cancelBtn]} onPress={() => {
+                setEditingWorkLogId(null);
+                setShowManureLogModal(false);
+              }}>
                 <Text style={styles.cancelBtnText}>{t.cancel}</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[styles.modalBtn, styles.saveBtn, { backgroundColor: '#8d6e63' }]} onPress={handleAddManureLogSubmit}>
-                <Text style={styles.saveBtnText}>{t.recordManureMenu}</Text>
+                <Text style={styles.saveBtnText}>{editingWorkLogId ? t.updateRecord : t.recordManureMenu}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -2919,6 +3155,19 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
+  miniEditBtn: {
+    backgroundColor: '#e8f5e9',
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#c8e6c9',
+  },
+  miniEditBtnText: {
+    color: '#2e7d32',
+    fontSize: 11,
+    fontWeight: '700',
+  },
   payHistoryBtn: {
     backgroundColor: '#f0f4f0',
     paddingVertical: 10,
@@ -2960,5 +3209,34 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     borderWidth: 1,
     borderColor: '#e2e8e2',
+  },
+  plotsSelectContainer: {
+    backgroundColor: '#f1f8e9',
+    padding: 10,
+    borderRadius: 8,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#c8e6c9',
+  },
+  plotSelectChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#a5d6a7',
+    backgroundColor: '#ffffff',
+  },
+  plotSelectChipActive: {
+    backgroundColor: '#2e7d32',
+    borderColor: '#2e7d32',
+  },
+  plotSelectChipText: {
+    fontSize: 12,
+    color: '#2e7d32',
+    fontWeight: '600',
+  },
+  plotSelectChipTextActive: {
+    color: '#ffffff',
+    fontWeight: '700',
   },
 });

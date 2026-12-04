@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import type { ReactNode } from 'react';
 import { StyleSheet, Text, View, SafeAreaView, TouchableOpacity, ActivityIndicator, Platform, StatusBar as RNStatusBar, Alert, BackHandler, TextInput, Modal, KeyboardAvoidingView } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -20,14 +21,15 @@ import {
   updateCrop,
   deleteCrop,
   addWorkLog,
+  updateWorkLog,
   deleteWorkLog,
   addPesticideLog,
+  updatePesticideLog,
   deletePesticideLog,
   addLaborPayment,
   deleteLaborPayment,
   getSyncCode,
   saveSyncCode,
-  syncPendingQueue,
   fetchAndSyncAllData
 } from './src/storage';
 
@@ -38,8 +40,18 @@ import FishTab from './src/components/FishTab';
 import { syncCardamomNotifications } from './src/notifications';
 
 const LANGUAGE_STORAGE_KEY = 'crop_monitor_language_v1';
+const isFieldCrop = (crop: Crop) => !/goat|fish|ആട്|മത്സ്യം/i.test(crop.type);
 
-export default function App() {
+function escapeReportText(value: string) {
+  return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+interface AppProps {
+  websiteLanguage?: Language;
+  renderCropOverview?: (crops: Crop[], logs: WorkLog[], sprays: PesticideLog[]) => ReactNode;
+}
+
+export default function App({ websiteLanguage, renderCropOverview }: AppProps = {}) {
   // Application Data States
   const [crops, setCrops] = useState<Crop[]>([]);
   const [workLogs, setWorkLogs] = useState<WorkLog[]>([]);
@@ -48,7 +60,8 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(true);
   
   // Language State
-  const [language, setLanguage] = useState<Language>('en');
+  const [savedLanguage, setLanguage] = useState<Language>('en');
+  const language = websiteLanguage ?? savedLanguage;
 
   // Selection state for drilling down into a crop's details
   const [selectedCrop, setSelectedCrop] = useState<Crop | null>(null);
@@ -62,6 +75,7 @@ export default function App() {
   const [showMenuModal, setShowMenuModal] = useState(false);
   const [tempSyncCode, setTempSyncCode] = useState('');
   const [isSyncing, setIsSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<'checking' | 'synced' | 'pending'>('checking');
 
   // Handle Android hardware back button
   useEffect(() => {
@@ -120,21 +134,28 @@ export default function App() {
     if (isLoading) return;
 
     // Run initial background sync after UI is rendered
-    fetchAndSyncAllData()
-      .then(() => refreshAllData())
-      .catch(err => console.warn('Initial background sync failed:', err));
-
-    // Auto-sync silently every 12 seconds in the background
-    const syncInterval = setInterval(async () => {
+    let cancelled = false;
+    let syncing = false;
+    const refresh = async () => {
+      if (syncing) return;
+      syncing = true;
       try {
-        await fetchAndSyncAllData();
-        await refreshAllData();
+        const synced = await fetchAndSyncAllData();
+        if (!cancelled) {
+          setSyncStatus(synced ? 'synced' : 'pending');
+          await refreshAllData();
+        }
       } catch (e) {
         console.warn('Background auto-sync error:', e);
+        if (!cancelled) setSyncStatus('pending');
+      } finally {
+        syncing = false;
       }
-    }, 12000);
+    };
+    void refresh();
+    const syncInterval = setInterval(refresh, 12000);
 
-    return () => clearInterval(syncInterval);
+    return () => { cancelled = true; clearInterval(syncInterval); };
   }, [isLoading, syncCode]);
 
   const handleSaveSyncCode = async () => {
@@ -169,8 +190,7 @@ export default function App() {
   const handleManualSync = async () => {
     setIsSyncing(true);
     try {
-      await syncPendingQueue();
-      await fetchAndSyncAllData();
+      if (!await fetchAndSyncAllData()) throw new Error('Sync incomplete');
       await refreshAllData();
       Alert.alert(
         language === 'ml' ? 'സിൻക്രൊണൈസേഷൻ' : 'Sync Complete',
@@ -197,7 +217,7 @@ export default function App() {
     const updatedCrops = [...c];
     
     const updatedWorkLogs = w.map(log => {
-      if (log.activityType === 'New Babies' && !log.kidsConverted) {
+      if (!websiteLanguage && log.activityType === 'New Babies' && !log.kidsConverted) {
         const birthDate = new Date(log.date);
         if (!isNaN(birthDate.getTime())) {
           const targetDate = new Date(birthDate);
@@ -283,6 +303,11 @@ export default function App() {
     await refreshAllData();
   };
 
+  const handleUpdateWorkLog = async (logData: WorkLog) => {
+    await updateWorkLog(logData);
+    await refreshAllData();
+  };
+
   const handleDeleteWorkLog = async (id: string) => {
     const logToDelete = workLogs.find(w => w.id === id);
     if (logToDelete) {
@@ -326,6 +351,11 @@ export default function App() {
 
   const handleAddPesticideLog = async (logData: Omit<PesticideLog, 'id'>) => {
     await addPesticideLog(logData);
+    await refreshAllData();
+  };
+
+  const handleUpdatePesticideLog = async (logData: PesticideLog) => {
+    await updatePesticideLog(logData);
     await refreshAllData();
   };
 
@@ -392,12 +422,12 @@ export default function App() {
             <tbody>
               ${cropList.map(c => `
                 <tr>
-                  <td><strong>${c.name}</strong></td>
-                  <td>${c.type}</td>
-                  <td>${c.variety}</td>
-                  <td>${c.plantingDate}</td>
-                  <td><span class="badge warning">${c.stage}</span></td>
-                  <td>${c.field}</td>
+                  <td><strong>${escapeReportText(c.name)}</strong></td>
+                  <td>${escapeReportText(c.type)}</td>
+                  <td>${escapeReportText(c.variety)}</td>
+                  <td>${escapeReportText(c.plantingDate)}</td>
+                  <td><span class="badge warning">${escapeReportText(c.stage)}</span></td>
+                  <td>${escapeReportText(c.field)}</td>
                 </tr>
               `).join('')}
               ${cropList.length === 0 ? `<tr><td colspan="6" style="text-align:center; color:#999;">${language === 'ml' ? 'വിളകൾ ലഭ്യമല്ല' : 'No crops registered'}</td></tr>` : ''}
@@ -426,12 +456,12 @@ export default function App() {
                 const total = (s.malesCount || 0) + (s.femalesCount || 0) + (s.kidsCount || 0);
                 return `
                   <tr>
-                    <td><strong>${s.name}</strong></td>
+                    <td><strong>${escapeReportText(s.name)}</strong></td>
                     <td>${s.malesCount || 0}</td>
                     <td>${s.femalesCount || 0}</td>
                     <td>${s.kidsCount || 0}</td>
                     <td><span class="badge success">${total} nos</span></td>
-                    <td>${s.field}</td>
+                    <td>${escapeReportText(s.field)}</td>
                   </tr>
                 `;
               }).join('')}
@@ -461,11 +491,11 @@ export default function App() {
             <tbody>
               ${fishList.map(f => `
                 <tr>
-                  <td><strong>${f.name}</strong></td>
-                  <td>${f.variety}</td>
+                  <td><strong>${escapeReportText(f.name)}</strong></td>
+                  <td>${escapeReportText(f.variety)}</td>
                   <td><span class="badge success">${f.fishCount || 0} nos</span></td>
-                  <td>${f.plantingDate}</td>
-                  <td>${f.field}</td>
+                  <td>${escapeReportText(f.plantingDate)}</td>
+                  <td>${escapeReportText(f.field)}</td>
                 </tr>
               `).join('')}
               ${fishList.length === 0 ? `<tr><td colspan="5" style="text-align:center; color:#999;">${language === 'ml' ? 'വിവരങ്ങൾ ലഭ്യമല്ല' : 'No fish ponds registered'}</td></tr>` : ''}
@@ -500,10 +530,10 @@ export default function App() {
                 }
                 return `
                   <tr>
-                    <td>${log.date}</td>
+                    <td>${escapeReportText(log.date)}</td>
                     <td><strong>${val.toFixed(1)}</strong></td>
                     <td><span class="badge" style="background-color: ${statusBg}; color: ${statusColor};">${statusLabel}</span></td>
-                    <td><small>${log.notes || '-'}</small></td>
+                    <td><small>${escapeReportText(log.notes || '-')}</small></td>
                   </tr>
                 `;
               }).join('')}
@@ -586,12 +616,12 @@ export default function App() {
 
                 return `
                   <tr>
-                    <td>${log.date}</td>
-                    <td>${cropName}</td>
-                    <td>${log.activityType}</td>
+                    <td>${escapeReportText(log.date)}</td>
+                    <td>${escapeReportText(cropName)}</td>
+                    <td>${escapeReportText(log.activityType)}</td>
                     <td class="text-right" style="color: #c62828;">${costVal > 0 ? `₹${costVal.toFixed(2)}` : '-'}</td>
                     <td class="text-right" style="color: #2e7d32;">${log.income ? `₹${log.income.toFixed(2)}` : '-'}</td>
-                    <td><small>${log.notes || '-'}</small></td>
+                    <td><small>${escapeReportText(log.notes || '-')}</small></td>
                   </tr>
                 `;
               }).join('')}
@@ -764,6 +794,7 @@ export default function App() {
             onUpdateCrop={handleUpdateCrop}
             selectedCrop={goatCrop}
             onAddWorkLog={handleAddWorkLog}
+            onUpdateWorkLog={handleUpdateWorkLog}
             onDeleteWorkLog={handleDeleteWorkLog}
             language={language}
           />
@@ -787,6 +818,7 @@ export default function App() {
             onUpdateCrop={handleUpdateCrop}
             selectedCrop={fishCrop}
             onAddWorkLog={handleAddWorkLog}
+            onUpdateWorkLog={handleUpdateWorkLog}
             onDeleteWorkLog={handleDeleteWorkLog}
             language={language}
           />
@@ -805,7 +837,7 @@ export default function App() {
     if (selectedCrop) {
       return (
         <CropsTab
-          crops={crops}
+          crops={websiteLanguage ? crops.filter(isFieldCrop) : crops}
           workLogs={workLogs}
           pesticideLogs={pesticideLogs}
           laborPayments={laborPayments}
@@ -815,8 +847,10 @@ export default function App() {
           selectedCrop={selectedCrop}
           onSelectCrop={setSelectedCrop}
           onAddWorkLog={handleAddWorkLog}
+          onUpdateWorkLog={handleUpdateWorkLog}
           onDeleteWorkLog={handleDeleteWorkLog}
           onAddPesticideLog={handleAddPesticideLog}
+          onUpdatePesticideLog={handleUpdatePesticideLog}
           onDeletePesticideLog={handleDeletePesticideLog}
           onAddLaborPayment={handleAddLaborPayment}
           onDeleteLaborPayment={handleDeleteLaborPayment}
@@ -830,14 +864,18 @@ export default function App() {
     const cropWorkLogs = workLogs.filter(l => cropCropIds.has(l.cropId));
 
     return (
+      <>
+      {renderCropOverview?.(cropCrops, cropWorkLogs, pesticideLogs)}
       <Dashboard
         crops={cropCrops}
         workLogs={cropWorkLogs}
         pesticideLogs={pesticideLogs}
         onSelectCrop={setSelectedCrop}
         onAddCrop={handleAddCrop}
+        onAddWorkLog={handleAddWorkLog}
         language={language}
       />
+      </>
     );
   };
 
@@ -857,6 +895,11 @@ export default function App() {
       {/* Language Header Switcher */}
       <View style={styles.langHeader}>
         <Text style={styles.langHeaderTitle}>{t.appName}</Text>
+        {websiteLanguage && <Text accessibilityLiveRegion="polite">
+          {syncStatus === 'synced' ? (language === 'ml' ? 'സമന്വയിപ്പിച്ചു' : 'Synced')
+            : syncStatus === 'pending' ? (language === 'ml' ? 'സമന്വയം പൂർത്തിയായില്ല' : 'Sync incomplete')
+            : (language === 'ml' ? 'സമന്വയിപ്പിക്കുന്നു…' : 'Syncing…')}
+        </Text>}
         <TouchableOpacity
           style={styles.hamburgerBtn}
           onPress={() => setShowMenuModal(true)}
@@ -887,7 +930,7 @@ export default function App() {
             </View>
 
             {/* Language Switcher Row */}
-            <View style={styles.menuItemRow}>
+              {!websiteLanguage && <View style={styles.menuItemRow}>
               <View style={styles.langToggleContainer}>
                 <TouchableOpacity
                   style={[styles.langBtn, language === 'en' && styles.langBtnActive]}
@@ -904,7 +947,9 @@ export default function App() {
               </View>
             </View>
 
+            }
             {/* Sync Settings Menu Option */}
+            {!websiteLanguage &&
             <TouchableOpacity
               style={styles.menuOptionBtn}
               onPress={() => {
@@ -919,6 +964,7 @@ export default function App() {
               </Text>
             </TouchableOpacity>
 
+            }
             {/* Export PDF Menu Option */}
             <TouchableOpacity
               style={styles.menuOptionBtn}
@@ -1006,7 +1052,7 @@ export default function App() {
       </View>
 
       {/* Bottom Navigation Tab Bar */}
-      <View style={styles.tabBar}>
+      {!websiteLanguage && <View style={styles.tabBar}>
         <TouchableOpacity
           style={[styles.tabItem, currentTab === 'Crops' && styles.tabItemActive]}
           onPress={() => { setCurrentTab('Crops'); setSelectedCrop(null); }}
@@ -1034,7 +1080,7 @@ export default function App() {
             {language === 'ml' ? 'മത്സ്യം' : 'Fish'}
           </Text>
         </TouchableOpacity>
-      </View>
+      </View>}
     </SafeAreaView>
   );
 }

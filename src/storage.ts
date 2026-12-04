@@ -1,12 +1,30 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import deviceStorage from '@react-native-async-storage/async-storage';
 import { Crop, WorkLog, PesticideLog, LaborPayment } from './types';
-import { db, ensureAuthenticated } from './firebase';
+import { auth, db, ensureAuthenticated } from './firebase';
+
+let webWorkspace: { uid: string; code: string } | undefined;
+
+export function configureWebWorkspace(uid: string, code: string) {
+  if (webWorkspace?.uid !== uid || webWorkspace.code !== code) webWorkspace = { uid, code };
+}
+
+function scopedKey(key: string) {
+  if (!webWorkspace) return key;
+  if (auth.currentUser?.uid !== webWorkspace.uid) throw new Error('Farm session ended');
+  return `farm:${webWorkspace.uid}:${webWorkspace.code}:${key}`;
+}
+
+const AsyncStorage = {
+  getItem: (key: string) => deviceStorage.getItem(scopedKey(key)),
+  setItem: (key: string, value: string) => deviceStorage.setItem(scopedKey(key), value),
+  removeItem: (key: string) => deviceStorage.removeItem(scopedKey(key)),
+};
 import { 
   collection, 
   doc, 
   setDoc, 
   deleteDoc, 
-  getDocs, 
+  getDocsFromServer,
   query, 
   where 
 } from 'firebase/firestore';
@@ -238,6 +256,7 @@ const MOCK_PESTICIDE_LOGS = (syncCode: string): PesticideLog[] => [
 
 // --- Sync Code Configuration API ---
 export const getSyncCode = async (): Promise<string> => {
+  if (webWorkspace) return webWorkspace.code;
   try {
     const code = await AsyncStorage.getItem(STORAGE_KEYS.SYNC_CODE);
     return code || 'demofarm';
@@ -247,6 +266,7 @@ export const getSyncCode = async (): Promise<string> => {
 };
 
 export const saveSyncCode = async (code: string): Promise<void> => {
+  if (webWorkspace) throw new Error('The farm is assigned to your account');
   try {
     await AsyncStorage.setItem(STORAGE_KEYS.SYNC_CODE, code);
 
@@ -274,22 +294,10 @@ const getSyncQueue = async (): Promise<SyncOperation[]> => {
 };
 
 const saveSyncQueue = async (queue: SyncOperation[]): Promise<void> => {
-  try {
-    await AsyncStorage.setItem(STORAGE_KEYS.SYNC_QUEUE, JSON.stringify(queue));
-  } catch (e) {
-    console.error('Failed to save sync queue:', e);
-  }
+  await AsyncStorage.setItem(STORAGE_KEYS.SYNC_QUEUE, JSON.stringify(queue));
 };
 
-const queueOperation = async (op: Omit<SyncOperation, 'id'>) => {
-  const queue = await getSyncQueue();
-  const newOp: SyncOperation = {
-    ...op,
-    id: `op-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-  };
-  queue.push(newOp);
-  await saveSyncQueue(queue);
-};
+const queueOperation = (op: Omit<SyncOperation, 'id'>) => syncDocToCloud(op.action, op.type, op.payload);
 
 // Helper to prevent Firestore operations from hanging indefinitely on poor network
 const withTimeout = <T>(promise: Promise<T>, ms: number = 8000): Promise<T> => {
@@ -310,165 +318,106 @@ const withTimeout = <T>(promise: Promise<T>, ms: number = 8000): Promise<T> => {
   });
 };
 
-// Background task to process operations queued while offline
+
+const cloudCollections = {
+  crop: ['crops', STORAGE_KEYS.CROPS],
+  workLog: ['work_logs', STORAGE_KEYS.WORK_LOGS],
+  pesticideLog: ['pesticide_logs', STORAGE_KEYS.PESTICIDE_LOGS],
+  laborPayment: ['labor_payments', STORAGE_KEYS.LABOR_PAYMENTS],
+} as const;
+
+let activeSync: Promise<boolean> | undefined;
+let queueWrites: Promise<void> = Promise.resolve();
+
+function changeQueue(change: (queue: SyncOperation[]) => SyncOperation[]) {
+  const write = queueWrites.then(async () => {
+    await saveSyncQueue(change(await getSyncQueue()));
+  });
+  queueWrites = write.catch(() => {});
+  return write;
+}
+
+const syncDocToCloud = async (
+  action: SyncOperation['action'],
+  type: SyncOperation['type'],
+  payload: { id: string; syncCode?: string },
+): Promise<void> => {
+  const syncCode = payload.syncCode ?? await getSyncCode();
+  await changeQueue(queue => [...queue, {
+    id: `op-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    action, type, payload: { ...payload, syncCode },
+  }]);
+};
+
 export const syncPendingQueue = async (): Promise<void> => {
-  const queue = await getSyncQueue();
-  if (queue.length === 0) return;
-
-  console.log(`Syncing pending queue: ${queue.length} operations`);
-  const failedOps: SyncOperation[] = [];
-
-  await Promise.all(
-    queue.map(async (op) => {
-      try {
-        const collectionName = 
-          op.type === 'crop' ? 'crops' : 
-          op.type === 'workLog' ? 'work_logs' : 
-          op.type === 'pesticideLog' ? 'pesticide_logs' :
-          'labor_payments';
-
-        const docRef = doc(db, collectionName, op.payload.id);
-
-        if (op.action === 'add' || op.action === 'update') {
-          await withTimeout(setDoc(docRef, op.payload), 4000);
-        } else if (op.action === 'delete') {
-          await withTimeout(deleteDoc(docRef), 4000);
-        }
-      } catch (e) {
-        console.warn(`Pending sync failed for op ${op.id}, will retry later:`, e);
-failedOps.push(op);
-      }
-    })
-  );
-
-  await saveSyncQueue(failedOps);
+  await fetchAndSyncAllData();
 };
 
-// Background cloud write with offline fallback
-const syncDocToCloud = async (action: 'add' | 'update' | 'delete', type: 'crop' | 'workLog' | 'pesticideLog' | 'laborPayment', payload: any): Promise<void> => {
-  await ensureAuthenticated();
-  const collectionName = 
-    type === 'crop' ? 'crops' : 
-    type === 'workLog' ? 'work_logs' : 
-    type === 'pesticideLog' ? 'pesticide_logs' : 
-    'labor_payments';
-  try {
-    if (action === 'delete') {
-      await withTimeout(deleteDoc(doc(db, collectionName, payload.id)), 4000);
-      console.log(`Successfully deleted ${type} ${payload.id} in Firestore`);
-    } else {
-      await withTimeout(setDoc(doc(db, collectionName, payload.id), payload), 4000);
-      console.log(`Successfully set ${type} ${payload.id} in Firestore`);
-    }
-  } catch (err) {
-    console.warn(`Cloud sync failed for ${type} ${payload.id}, queuing offline:`, err);
-    await queueOperation({ action, type, payload });
+export function fetchAndSyncAllData(): Promise<boolean> {
+  if (!activeSync) {
+    activeSync = synchronizeFarm().finally(() => { activeSync = undefined; });
   }
-};
+  return activeSync;
+}
 
-// --- Remote Cloud Sync down to Local Cache ---
-export const fetchAndSyncAllData = async (): Promise<void> => {
+async function synchronizeFarm(): Promise<boolean> {
   try {
     await ensureAuthenticated();
     const syncCode = await getSyncCode();
-
-    // 1. Flush any pending offline operations FIRST before fetching
-    await syncPendingQueue().catch(() => {});
-
-    // 2. Fetch all collections in PARALLEL for ultra-fast performance (< 500ms)
-    const cropsQuery = query(collection(db, 'crops'), where('syncCode', '==', syncCode));
-    const workQuery = query(collection(db, 'work_logs'), where('syncCode', '==', syncCode));
-    const pestQuery = query(collection(db, 'pesticide_logs'), where('syncCode', '==', syncCode));
-    const laborPayQuery = query(collection(db, 'labor_payments'), where('syncCode', '==', syncCode));
-
-    const [cropsSnap, workSnap, pestSnap, laborPaySnap] = await withTimeout(
-      Promise.all([getDocs(cropsQuery), getDocs(workQuery), getDocs(pestQuery), getDocs(laborPayQuery)]),
-      6000
+    const workspace = webWorkspace;
+    const isCurrent = async () => webWorkspace === workspace &&
+      (!workspace || auth.currentUser?.uid === workspace.uid) && await getSyncCode() === syncCode;
+    await queueWrites;
+    const operations = (await getSyncQueue()).filter(op =>
+      op.payload.syncCode === syncCode || (!op.payload.syncCode && !workspace)
     );
-
-    const remainingQueue = await getSyncQueue();
-    const pendingCropIds = new Set(remainingQueue.filter(op => op.type === 'crop').map(op => op.payload.id));
-
-    // Process crops
-    const remoteCrops: Crop[] = [];
-    cropsSnap.forEach(d => remoteCrops.push({ id: d.id, ...d.data() } as Crop));
-    if (remoteCrops.length > 0) {
-      const localCropsData = await AsyncStorage.getItem(STORAGE_KEYS.CROPS);
-      const localCrops: Crop[] = localCropsData ? JSON.parse(localCropsData) : [];
-      
-      const mergedCrops = remoteCrops.map(remote => {
-        if (pendingCropIds.has(remote.id)) {
-          const local = localCrops.find(l => l.id === remote.id);
-          return local || remote;
-        }
-        return remote;
-      });
-
-      localCrops.forEach(l => {
-        if (pendingCropIds.has(l.id) && !mergedCrops.some(m => m.id === l.id)) {
-          mergedCrops.push(l);
-        }
-      });
-
-      await AsyncStorage.setItem(STORAGE_KEYS.CROPS, JSON.stringify(mergedCrops));
-    } else {
-      const localCropsData = await AsyncStorage.getItem(STORAGE_KEYS.CROPS);
-      const localCrops: Crop[] = localCropsData ? JSON.parse(localCropsData) : [];
-      if (localCrops.length > 0) {
-        Promise.all(localCrops.map(c => setDoc(doc(db, 'crops', c.id), { ...c, syncCode }).catch(() => {})));
+    const completed = new Set<string>();
+    for (const operation of operations) {
+      if (!await isCurrent()) return false;
+      try {
+        const [collectionName] = cloudCollections[operation.type];
+        const record = doc(db, collectionName, operation.payload.id);
+        const request = operation.action === 'delete' ? deleteDoc(record) : setDoc(record, operation.payload);
+        await withTimeout(request, 4000);
+        completed.add(operation.id);
+      } catch {
+        break;
       }
     }
 
-    // Process work logs
-    const remoteWork: WorkLog[] = [];
-    workSnap.forEach(d => remoteWork.push({ id: d.id, ...d.data() } as WorkLog));
-    if (remoteWork.length > 0) {
-      await AsyncStorage.setItem(STORAGE_KEYS.WORK_LOGS, JSON.stringify(remoteWork));
-    } else {
-      const localWorkData = await AsyncStorage.getItem(STORAGE_KEYS.WORK_LOGS);
-      const localWork: WorkLog[] = localWorkData ? JSON.parse(localWorkData) : [];
-      if (localWork.length > 0) {
-        Promise.all(localWork.map(w => setDoc(doc(db, 'work_logs', w.id), { ...w, syncCode }).catch(() => {})));
-      }
-    }
+    const snapshots = await withTimeout(Promise.all(Object.entries(cloudCollections).map(async ([type, [name, key]]) => ({
+      type, key, snapshot: await getDocsFromServer(query(collection(db, name), where('syncCode', '==', syncCode))),
+    }))), 6000);
+    if (!await isCurrent()) return false;
 
-    // Process pesticide logs
-    const remotePest: PesticideLog[] = [];
-    pestSnap.forEach(d => remotePest.push({ id: d.id, ...d.data() } as PesticideLog));
-    if (remotePest.length > 0) {
-      await AsyncStorage.setItem(STORAGE_KEYS.PESTICIDE_LOGS, JSON.stringify(remotePest));
-    } else {
-      const localPestData = await AsyncStorage.getItem(STORAGE_KEYS.PESTICIDE_LOGS);
-      const localPest: PesticideLog[] = localPestData ? JSON.parse(localPestData) : [];
-      if (localPest.length > 0) {
-        Promise.all(localPest.map(p => setDoc(doc(db, 'pesticide_logs', p.id), { ...p, syncCode }).catch(() => {})));
+    await queueWrites;
+    const remaining = (await getSyncQueue()).filter(op =>
+      !completed.has(op.id) && (op.payload.syncCode === syncCode || (!op.payload.syncCode && !workspace))
+    );
+    for (const { type, key, snapshot } of snapshots) {
+      if (!await isCurrent()) return false;
+      const records = new Map(snapshot.docs.map(record => [record.id, { ...record.data(), id: record.id }]));
+      for (const op of remaining) {
+        if (op.type !== type) continue;
+        if (op.action === 'delete') records.delete(op.payload.id);
+        else records.set(op.payload.id, op.payload);
       }
+      await AsyncStorage.setItem(key, JSON.stringify([...records.values()]));
     }
-
-    // Process labor payments
-    const remoteLaborPay: LaborPayment[] = [];
-    laborPaySnap.forEach(d => remoteLaborPay.push({ id: d.id, ...d.data() } as LaborPayment));
-    if (remoteLaborPay.length > 0) {
-      await AsyncStorage.setItem(STORAGE_KEYS.LABOR_PAYMENTS, JSON.stringify(remoteLaborPay));
-    } else {
-      const localLaborPayData = await AsyncStorage.getItem(STORAGE_KEYS.LABOR_PAYMENTS);
-      const localLaborPay: LaborPayment[] = localLaborPayData ? JSON.parse(localLaborPayData) : [];
-      if (localLaborPay.length > 0) {
-        Promise.all(localLaborPay.map(lp => setDoc(doc(db, 'labor_payments', lp.id), { ...lp, syncCode }).catch(() => {})));
-      }
-    }
-
-    console.log('Successfully synced data with Firestore cloud (Fast Parallel)');
+    await changeQueue(queue => queue.filter(op => !completed.has(op.id)));
+    return remaining.length === 0;
   } catch (error) {
-    console.warn('Failed to sync from Firestore. Operating in local offline mode:', error);
+    console.warn('Farm sync unavailable:', error);
+    return false;
   }
-};
+}
 
 // Initialize DB: Ensure local cache is ready fast. Seed mock data if empty.
 export const initializeDatabase = async (forceReset = false): Promise<void> => {
+  if (webWorkspace) return;
   try {
     if (forceReset) {
-      await AsyncStorage.clear();
+      await deviceStorage.clear();
     }
 
     const syncCode = await getSyncCode();
@@ -539,7 +488,7 @@ export const addCrop = async (crop: Omit<Crop, 'id'>): Promise<Crop> => {
   const syncCode = await getSyncCode();
   const newCrop: Crop = {
     ...crop,
-    id: `crop-${Date.now()}`,
+    id: `crop-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     syncCode,
   };
 
@@ -623,10 +572,10 @@ export const saveWorkLogs = async (logs: WorkLog[]): Promise<void> => {
 
 export const addWorkLog = async (log: Omit<WorkLog, 'id' | 'totalCost'>): Promise<WorkLog> => {
   const syncCode = await getSyncCode();
-  const totalCost = Number(log.laborCost) + Number(log.materialCost) + Number(log.equipmentCost);
+  const totalCost = Number(log.laborCost) + Number(log.materialCost) + Number(log.equipmentCost) + (log.processingCharge ?? 0);
   const newLog: WorkLog = {
     ...log,
-    id: `work-${Date.now()}`,
+    id: `work-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     totalCost,
     syncCode,
   };
@@ -637,9 +586,26 @@ export const addWorkLog = async (log: Omit<WorkLog, 'id' | 'totalCost'>): Promis
   await saveWorkLogs(logs);
 
   // 2. Fire-and-forget background cloud sync
-  syncDocToCloud('add', 'workLog', newLog);
+  await syncDocToCloud('add', 'workLog', newLog);
 
   return newLog;
+};
+
+export const updateWorkLog = async (updatedLog: WorkLog): Promise<void> => {
+  const syncCode = await getSyncCode();
+  const totalCost = Number(updatedLog.laborCost) + Number(updatedLog.materialCost) + Number(updatedLog.equipmentCost) + (updatedLog.processingCharge ?? 0);
+  const payload = { ...updatedLog, totalCost, syncCode };
+
+  // 1. Update local cache immediately (< 5ms)
+  const logs = await getWorkLogs();
+  const index = logs.findIndex((l) => l.id === payload.id);
+  if (index !== -1) {
+    logs[index] = payload;
+    await saveWorkLogs(logs);
+  }
+
+  // 2. Fire-and-forget background cloud sync
+  await syncDocToCloud('update', 'workLog', payload);
 };
 
 export const deleteWorkLog = async (logId: string): Promise<void> => {
@@ -648,7 +614,7 @@ export const deleteWorkLog = async (logId: string): Promise<void> => {
   await saveWorkLogs(logs.filter((l) => l.id !== logId));
 
   // 2. Fire-and-forget background cloud delete
-  syncDocToCloud('delete', 'workLog', { id: logId });
+  await syncDocToCloud('delete', 'workLog', { id: logId });
 };
 
 // --- Pesticide Log API ---
@@ -685,11 +651,39 @@ export const savePesticideLogs = async (logs: PesticideLog[]): Promise<void> => 
   }
 };
 
+
+async function reconcileSprayExpenses(log: PesticideLog, remove = false) {
+  const previous = await getWorkLogs();
+  const linked = previous.filter(entry => entry.pesticideLogId === log.id);
+  const labor = (log.noOfWorkers ?? 0) * (log.laborCostPerWorker ?? 0);
+  const materials = log.cost ?? 0;
+  const cropIds = [...new Set(log.cropIds)];
+  const updated: WorkLog[] = remove || labor + materials <= 0 ? [] : cropIds.map((cropId, index) => {
+    function allocated(amount: number) {
+      const cents = Math.round(amount * 100);
+      return (Math.round(cents * (index + 1) / cropIds.length) - Math.round(cents * index / cropIds.length)) / 100;
+    }
+    const laborCost = allocated(labor);
+    const materialCost = allocated(materials);
+    return {
+      id: `${log.id}-expense-${cropId}`, cropId, pesticideLogId: log.id, activityType: 'Spraying',
+      date: log.date, durationMinutes: 0, laborCost, materialCost, equipmentCost: 0,
+      totalCost: laborCost + materialCost, notes: log.pesticideName, syncCode: log.syncCode,
+    };
+  });
+  await saveWorkLogs([...previous.filter(entry => entry.pesticideLogId !== log.id), ...updated]);
+  const updatedIds = new Set(updated.map(entry => entry.id));
+  for (const entry of linked) {
+    if (!updatedIds.has(entry.id)) await syncDocToCloud('delete', 'workLog', entry);
+  }
+  for (const entry of updated) await syncDocToCloud('update', 'workLog', entry);
+}
+
 export const addPesticideLog = async (log: Omit<PesticideLog, 'id'>): Promise<PesticideLog> => {
   const syncCode = await getSyncCode();
   const newLog: PesticideLog = {
     ...log,
-    id: `pest-${Date.now()}`,
+    id: `pest-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     syncCode,
   };
 
@@ -699,37 +693,28 @@ export const addPesticideLog = async (log: Omit<PesticideLog, 'id'>): Promise<Pe
   await savePesticideLogs(logs);
 
   // 2. Fire-and-forget background cloud sync
-  syncDocToCloud('add', 'pesticideLog', newLog);
+  await syncDocToCloud('add', 'pesticideLog', newLog);
 
-  // Auto-log corresponding "Spraying" work activity for each crop in parallel
-  const totalLaborCost = (log.noOfWorkers || 0) * (log.laborCostPerWorker || 0);
-  const materialCost = log.cost || 0;
-  const totalCost = totalLaborCost + materialCost;
-
-  if (totalCost > 0 && log.cropIds && log.cropIds.length > 0) {
-    const laborPerCrop = totalLaborCost / log.cropIds.length;
-    const materialPerCrop = materialCost / log.cropIds.length;
-    const workersPerCrop = (log.noOfWorkers || 0) / log.cropIds.length;
-
-    await Promise.all(
-      log.cropIds.map(cropId =>
-        addWorkLog({
-          cropId,
-          activityType: 'Spraying',
-          date: log.date,
-          durationMinutes: 0,
-          laborCost: Number(laborPerCrop.toFixed(2)),
-          materialCost: Number(materialPerCrop.toFixed(2)),
-          equipmentCost: 0,
-          noOfWorkers: Number(workersPerCrop.toFixed(1)),
-          laborCostPerWorker: log.laborCostPerWorker || 0,
-          notes: `Auto-logged spray: ${log.pesticideName}.${log.targetPest ? ' Target: ' + log.targetPest : ''}${log.withholdingDays ? ' Withholding: ' + log.withholdingDays + ' days.' : ''}`,
-        })
-      )
-    );
-  }
+  await reconcileSprayExpenses(newLog);
 
   return newLog;
+};
+
+export const updatePesticideLog = async (updatedLog: PesticideLog): Promise<void> => {
+  const syncCode = await getSyncCode();
+  const payload = { ...updatedLog, syncCode };
+
+  // 1. Update local cache immediately
+  const logs = await getPesticideLogs();
+  const index = logs.findIndex((p) => p.id === payload.id);
+  if (index !== -1) {
+    logs[index] = payload;
+    await savePesticideLogs(logs);
+  }
+
+  // 2. Fire-and-forget background cloud sync
+  await syncDocToCloud('update', 'pesticideLog', payload);
+  await reconcileSprayExpenses(payload);
 };
 
 export const deletePesticideLog = async (logId: string): Promise<void> => {
@@ -738,7 +723,9 @@ export const deletePesticideLog = async (logId: string): Promise<void> => {
   await savePesticideLogs(logs.filter((l) => l.id !== logId));
 
   // 2. Fire-and-forget background cloud delete
-  syncDocToCloud('delete', 'pesticideLog', { id: logId });
+  await syncDocToCloud('delete', 'pesticideLog', { id: logId });
+  const deleted = logs.find(log => log.id === logId);
+  if (deleted) await reconcileSprayExpenses(deleted, true);
 };
 
 // --- Labor Payment API ---
@@ -763,7 +750,7 @@ export const addLaborPayment = async (payment: Omit<LaborPayment, 'id'>): Promis
   const syncCode = await getSyncCode();
   const newPayment: LaborPayment = {
     ...payment,
-    id: `labor-pay-${Date.now()}`,
+    id: `labor-pay-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     syncCode,
   };
 
@@ -773,7 +760,7 @@ export const addLaborPayment = async (payment: Omit<LaborPayment, 'id'>): Promis
   await saveLaborPayments(payments);
 
   // 2. Fire-and-forget background cloud sync
-  syncDocToCloud('add', 'laborPayment', newPayment);
+  await syncDocToCloud('add', 'laborPayment', newPayment);
 
   return newPayment;
 };
@@ -784,6 +771,6 @@ export const deleteLaborPayment = async (paymentId: string): Promise<void> => {
   await saveLaborPayments(payments.filter((p) => p.id !== paymentId));
 
   // 2. Background cloud delete
-  syncDocToCloud('delete', 'laborPayment', { id: paymentId });
+  await syncDocToCloud('delete', 'laborPayment', { id: paymentId });
 };
 

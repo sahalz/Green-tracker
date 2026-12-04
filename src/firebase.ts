@@ -48,6 +48,11 @@ if (Platform.OS === 'web') {
 export const auth = authInstance;
 
 export const ensureAuthenticated = (): Promise<void> => {
+  if (Platform.OS === 'web') {
+    return auth.currentUser && !auth.currentUser.isAnonymous
+      ? Promise.resolve()
+      : Promise.reject(new Error('Farm sign-in required'));
+  }
   return new Promise((resolve) => {
     if (auth.currentUser) {
       resolve();
@@ -69,7 +74,7 @@ export const ensureAuthenticated = (): Promise<void> => {
   });
 };
 
-onAuthStateChanged(auth, (user) => {
+if (Platform.OS !== 'web') onAuthStateChanged(auth, (user) => {
   if (!user) {
     signInAnonymously(auth).catch((err) => {
       console.warn('Firebase Anonymous Auth failed:', err);
