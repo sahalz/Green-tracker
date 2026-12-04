@@ -12,6 +12,7 @@ interface FishTabProps {
   onUpdateCrop: (crop: Crop) => Promise<any>;
   selectedCrop: Crop | null;
   onAddWorkLog: (log: Omit<WorkLog, 'id' | 'totalCost'>) => Promise<any>;
+  onUpdateWorkLog?: (log: WorkLog) => Promise<any>;
   onDeleteWorkLog: (id: string) => Promise<any>;
   language: Language;
 }
@@ -21,6 +22,7 @@ export default function FishTab({
   onUpdateCrop,
   selectedCrop,
   onAddWorkLog,
+  onUpdateWorkLog,
   onDeleteWorkLog,
   language,
 }: FishTabProps) {
@@ -185,6 +187,9 @@ export default function FishTab({
   // Adjust stock count
   const [adjustQty, setAdjustQty] = useState<string>('');
 
+  // Edit state
+  const [editingWorkLogId, setEditingWorkLogId] = useState<string | null>(null);
+
   if (!selectedCrop) return null;
 
   // Filter logs for this specific fish farm
@@ -253,19 +258,25 @@ export default function FishTab({
       return;
     }
 
+    const matCost = Number(feedCost) || 0;
     const logData = {
       cropId: selectedCrop.id,
       activityType: 'Feed / Food',
       date: feedDate,
       durationMinutes: 0,
       laborCost: 0,
-      materialCost: Number(feedCost) || 0,
+      materialCost: matCost,
       equipmentCost: 0,
       notes: feedNotes.trim() ? `Feed Type: ${feedType.trim()}. ${feedNotes.trim()}` : `Feed Type: ${feedType.trim()}`,
       yieldKg: Number(feedQty) || 0,
     };
 
-    await onAddWorkLog(logData);
+    if (editingWorkLogId && onUpdateWorkLog) {
+      await onUpdateWorkLog({ ...logData, id: editingWorkLogId, totalCost: matCost });
+      setEditingWorkLogId(null);
+    } else {
+      await onAddWorkLog(logData);
+    }
     setShowFeedModal(false);
 
     // Reset feed form
@@ -302,15 +313,19 @@ export default function FishTab({
       fishCount: qty,
     };
 
-    await onAddWorkLog(logData);
-
-    // Update inventory stock count and variety/breed name automatically
-    const updated: Crop = {
-      ...selectedCrop,
-      fishCount: (selectedCrop.fishCount || 0) + qty,
-      variety: fishVariety,
-    };
-    await onUpdateCrop(updated);
+    if (editingWorkLogId && onUpdateWorkLog) {
+      await onUpdateWorkLog({ ...logData, id: editingWorkLogId, totalCost: cost });
+      setEditingWorkLogId(null);
+    } else {
+      await onAddWorkLog(logData);
+      // Update inventory stock count and variety/breed name automatically
+      const updated: Crop = {
+        ...selectedCrop,
+        fishCount: (selectedCrop.fishCount || 0) + qty,
+        variety: fishVariety,
+      };
+      await onUpdateCrop(updated);
+    }
     setShowBuyFishModal(false);
 
     // Reset buy form
@@ -345,7 +360,12 @@ export default function FishTab({
       phValue: phNum,
     };
 
-    await onAddWorkLog(logData);
+    if (editingWorkLogId && onUpdateWorkLog) {
+      await onUpdateWorkLog({ ...logData, id: editingWorkLogId, totalCost: 0 });
+      setEditingWorkLogId(null);
+    } else {
+      await onAddWorkLog(logData);
+    }
     setShowPHModal(false);
 
     // Reset pH form
@@ -383,14 +403,18 @@ export default function FishTab({
       income: incomeVal,
     };
 
-    await onAddWorkLog(logData);
-
-    // Update inventory stock count
-    const updated: Crop = {
-      ...selectedCrop,
-      fishCount: Math.max(0, (selectedCrop.fishCount || 0) - countSold),
-    };
-    await onUpdateCrop(updated);
+    if (editingWorkLogId && onUpdateWorkLog) {
+      await onUpdateWorkLog({ ...logData, id: editingWorkLogId, totalCost: 0 });
+      setEditingWorkLogId(null);
+    } else {
+      await onAddWorkLog(logData);
+      // Update inventory stock count
+      const updated: Crop = {
+        ...selectedCrop,
+        fishCount: Math.max(0, (selectedCrop.fishCount || 0) - countSold),
+      };
+      await onUpdateCrop(updated);
+    }
     setShowSellFishModal(false);
 
     // Reset sell form
@@ -425,20 +449,71 @@ export default function FishTab({
       fishCount: qty,
     };
 
-    await onAddWorkLog(logData);
-
-    // Subtract from inventory stock count
-    const updated: Crop = {
-      ...selectedCrop,
-      fishCount: Math.max(0, (selectedCrop.fishCount || 0) - qty),
-    };
-    await onUpdateCrop(updated);
+    if (editingWorkLogId && onUpdateWorkLog) {
+      await onUpdateWorkLog({ ...logData, id: editingWorkLogId, totalCost: 0 });
+      setEditingWorkLogId(null);
+    } else {
+      await onAddWorkLog(logData);
+      // Subtract from inventory stock count
+      const updated: Crop = {
+        ...selectedCrop,
+        fishCount: Math.max(0, (selectedCrop.fishCount || 0) - qty),
+      };
+      await onUpdateCrop(updated);
+    }
     setShowLossModal(false);
 
     // Reset loss form
     setLossQty('');
     setLossNotes('');
     setLossDate(new Date().toISOString().split('T')[0]);
+  };
+
+  const handleEditActivity = (log: WorkLog) => {
+    setEditingWorkLogId(log.id);
+    if (log.activityType === 'Feed / Food') {
+      // Extract feed type from notes
+      const noteMatch = log.notes?.match(/^Feed Type: ([^.]+)\.?/);
+      setFeedType(noteMatch ? noteMatch[1] : '');
+      setFeedQty(log.yieldKg ? String(log.yieldKg) : '');
+      setFeedCost(String(log.materialCost || ''));
+      setFeedNotes(log.notes?.replace(/^Feed Type: [^.]+\.? ?/, '') || '');
+      setFeedDate(log.date);
+      setShowFeedModal(true);
+    } else if (log.activityType === 'BuyFish' || log.activityType === 'Buying') {
+      const noteMatch = log.notes?.match(/^Fish Species: ([^.]+)\.?/);
+      setBuyVariety(noteMatch ? noteMatch[1] : selectedCrop?.variety || '');
+      setBuyQty(log.fishCount ? String(log.fishCount) : '');
+      setBuyCost(String(log.materialCost || ''));
+      setBuyNotes(log.notes?.replace(/^Fish Species: [^.]+\.? ?/, '') || '');
+      setBuyDate(log.date);
+      setShowBuyFishModal(true);
+    } else if (log.activityType === 'Water pH') {
+      setPHValue(log.phValue ? String(log.phValue) : '');
+      setPHNotes(log.notes || '');
+      setPHDate(log.date);
+      setShowPHModal(true);
+    } else if (log.activityType === 'Revenue') {
+      setSellIncome(log.income ? String(log.income) : '');
+      setSellQty(log.fishCount ? String(log.fishCount) : '');
+      setSellQtyKg(log.yieldKg ? String(log.yieldKg) : '');
+      setSellNotes(log.notes || '');
+      setSellDate(log.date);
+      setShowSellFishModal(true);
+    } else if (log.activityType === 'Mortality') {
+      setLossQty(log.fishCount ? String(log.fishCount) : '');
+      setLossNotes(log.notes || '');
+      setLossDate(log.date);
+      setShowLossModal(true);
+    } else {
+      setWorkActivity(log.activityType);
+      setWorkWorkers(log.noOfWorkers ? String(log.noOfWorkers) : '');
+      setWorkLaborCostPerWorker(log.laborCostPerWorker ? String(log.laborCostPerWorker) : '');
+      setWorkMaterialCost(String(log.materialCost || ''));
+      setWorkDate(log.date);
+      setWorkNotes(log.notes || '');
+      setShowWorkLogModal(true);
+    }
   };
 
   const handleAddWorkLogSubmit = async () => {
@@ -452,6 +527,7 @@ export default function FishTab({
     }
 
     const calculatedLaborCost = (Number(workWorkers) || 0) * (Number(workLaborCostPerWorker) || 0);
+    const matCost = Number(workMaterialCost) || 0;
     const workersNum = Number(workWorkers) || undefined;
     const costPerWorkerNum = Number(workLaborCostPerWorker) || undefined;
 
@@ -461,14 +537,19 @@ export default function FishTab({
       date: workDate,
       durationMinutes: 0,
       laborCost: calculatedLaborCost,
-      materialCost: Number(workMaterialCost) || 0,
+      materialCost: matCost,
       equipmentCost: 0,
       notes: workNotes.trim(),
       noOfWorkers: workersNum,
       laborCostPerWorker: costPerWorkerNum,
     };
 
-    await onAddWorkLog(logData);
+    if (editingWorkLogId && onUpdateWorkLog) {
+      await onUpdateWorkLog({ ...logData, id: editingWorkLogId, totalCost: calculatedLaborCost + matCost });
+      setEditingWorkLogId(null);
+    } else {
+      await onAddWorkLog(logData);
+    }
     setShowWorkLogModal(false);
 
     // Reset work form
@@ -792,9 +873,14 @@ export default function FishTab({
                       )}
                     </View>
 
-                    <TouchableOpacity style={styles.timelineDeleteBtn} onPress={() => handleDeleteActivity(log.id)}>
-                      <Text style={styles.timelineDeleteBtnText}>{language === 'ml' ? 'ഒഴിവാക്കുക' : 'Delete'}</Text>
-                    </TouchableOpacity>
+                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
+                      <TouchableOpacity style={styles.miniEditBtn} onPress={() => handleEditActivity(log)}>
+                        <Text style={styles.miniEditBtnText}>✏️ {language === 'ml' ? 'തിരുത്തുക' : 'Edit'}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={styles.timelineDeleteBtn} onPress={() => handleDeleteActivity(log.id)}>
+                        <Text style={styles.timelineDeleteBtnText}>{language === 'ml' ? 'ഒഴിവാക്കുക' : 'Delete'}</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 </View>
               );
@@ -1572,11 +1658,23 @@ const styles = StyleSheet.create({
   },
   timelineDeleteBtn: {
     alignSelf: 'flex-end',
-    marginTop: 8,
   },
   timelineDeleteBtnText: {
     fontSize: 11,
     color: '#e53935',
+    fontWeight: '700',
+  },
+  miniEditBtn: {
+    backgroundColor: '#e0f2f1',
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#b2dfdb',
+  },
+  miniEditBtnText: {
+    color: '#006064',
+    fontSize: 11,
     fontWeight: '700',
   },
   modalOverlay: {
