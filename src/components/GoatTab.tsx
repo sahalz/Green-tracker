@@ -9,6 +9,7 @@ interface GoatTabProps {
   onUpdateCrop: (crop: Crop) => Promise<any>;
   selectedCrop: Crop | null;
   onAddWorkLog: (log: Omit<WorkLog, 'id' | 'totalCost'>) => Promise<any>;
+  onUpdateWorkLog?: (log: WorkLog) => Promise<any>;
   onDeleteWorkLog: (id: string) => Promise<any>;
   language: Language;
 }
@@ -97,6 +98,7 @@ export default function GoatTab({
   onUpdateCrop,
   selectedCrop,
   onAddWorkLog,
+  onUpdateWorkLog,
   onDeleteWorkLog,
   language,
 }: GoatTabProps) {
@@ -145,6 +147,9 @@ export default function GoatTab({
   const [feedQty, setFeedQty] = useState<string>('');
   const [feedCost, setFeedCost] = useState<string>('');
   const [feedNotes, setFeedNotes] = useState<string>('');
+
+  // Editing State
+  const [editingWorkLogId, setEditingWorkLogId] = useState<string | null>(null);
 
 
 
@@ -246,9 +251,15 @@ export default function GoatTab({
       equipmentCost: 0,
       notes: feedNotes.trim() ? `Feed Type: ${feedType.trim()}. ${feedNotes.trim()}` : `Feed Type: ${feedType.trim()}`,
       yieldKg: Number(feedQty) || 0,
+      income: 0,
     };
 
-    await onAddWorkLog(logData);
+    if (editingWorkLogId && onUpdateWorkLog) {
+      await onUpdateWorkLog({ ...logData, id: editingWorkLogId, totalCost: Number(feedCost) || 0 });
+      setEditingWorkLogId(null);
+    } else {
+      await onAddWorkLog(logData);
+    }
 
     // Reset feed form
     setFeedType('');
@@ -257,6 +268,36 @@ export default function GoatTab({
     setFeedNotes('');
     setFeedDate(new Date().toISOString().split('T')[0]);
     setShowFeedModal(false);
+  };
+
+  const handleEditActivity = (log: WorkLog) => {
+    setEditingWorkLogId(log.id);
+    if (log.activityType === 'Feed / Food') {
+      setFeedType(log.notes || '');
+      setFeedQty(log.yieldKg ? String(log.yieldKg) : '');
+      setFeedCost(String(log.materialCost || ''));
+      setFeedDate(log.date);
+      setShowFeedModal(true);
+    } else if (log.activityType === 'Revenue') {
+      setEarningsItem(log.manureName || '');
+      setEarningsMalesCount(log.malesCount ? String(log.malesCount) : '');
+      setEarningsFemalesCount(log.femalesCount ? String(log.femalesCount) : '');
+      setEarningsKidsCount(log.kidsCount ? String(log.kidsCount) : '');
+      setEarningsTotalAmount(log.income ? String(log.income) : '');
+      setEarningsDate(log.date);
+      setEarningsNotes(log.notes || '');
+      setShowEarningsModal(true);
+    } else {
+      setWorkActivity(log.activityType);
+      setWorkMalesCount(log.malesCount ? String(log.malesCount) : '');
+      setWorkFemalesCount(log.femalesCount ? String(log.femalesCount) : '');
+      setWorkBreededGoat(log.breededGoat || '');
+      setWorkMotherGoat(log.motherGoat || '');
+      setWorkMaterialCost(log.materialCost ? String(log.materialCost) : '');
+      setWorkDate(log.date);
+      setWorkNotes(log.notes || '');
+      setShowWorkLogModal(true);
+    }
   };
 
   const handleStageCountSubmit = async (saveAsActiveStage: boolean) => {
@@ -341,7 +382,12 @@ export default function GoatTab({
       motherGoat: workActivity === 'New Babies' ? workMotherGoat.trim() || undefined : undefined,
     };
 
-    await onAddWorkLog(logData);
+    if (editingWorkLogId && onUpdateWorkLog) {
+      await onUpdateWorkLog({ ...logData, id: editingWorkLogId, totalCost: calculatedLaborCost + (Number(workMaterialCost) || 0) });
+      setEditingWorkLogId(null);
+    } else {
+      await onAddWorkLog(logData);
+    }
 
     // Update inventory and stages automatically
     if (isGoat) {
@@ -444,7 +490,12 @@ export default function GoatTab({
       kidsCount: kidsSold,
     };
 
-    await onAddWorkLog(logData);
+    if (editingWorkLogId && onUpdateWorkLog) {
+      await onUpdateWorkLog({ ...logData, id: editingWorkLogId, totalCost: 0 });
+      setEditingWorkLogId(null);
+    } else {
+      await onAddWorkLog(logData);
+    }
 
     // Subtract from inventory and update stages
     let updatedMales = Math.max(0, (selectedCrop.malesCount || 0) - malesSold);
@@ -890,9 +941,14 @@ export default function GoatTab({
                             {t.laborCost}: ₹{log.laborCost} | {language === 'ml' ? 'സാധനങ്ങൾ' : 'Mat'}: ₹{log.materialCost}
                           </Text>
                         )}
-                        <TouchableOpacity style={styles.miniDeleteBtn} onPress={() => handleDeleteActivity(log.id)}>
-                          <Text style={styles.miniDeleteBtnText}>{language === 'ml' ? 'ഡിലീറ്റ്' : 'Delete'}</Text>
-                        </TouchableOpacity>
+                        <View style={{ flexDirection: 'row', gap: 6 }}>
+                          <TouchableOpacity style={styles.miniEditBtn} onPress={() => handleEditActivity(log)}>
+                            <Text style={styles.miniEditBtnText}>✏️ {t.edit}</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={styles.miniDeleteBtn} onPress={() => handleDeleteActivity(log.id)}>
+                            <Text style={styles.miniDeleteBtnText}>{language === 'ml' ? 'ഡിലീറ്റ്' : 'Delete'}</Text>
+                          </TouchableOpacity>
+                        </View>
                       </View>
                     </View>
                   </View>
@@ -1512,11 +1568,6 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     marginBottom: 10,
   },
-  backButtonText: {
-    color: '#1b3a1e',
-    fontSize: 14,
-    fontWeight: '700',
-  },
   withholdingAlertCard: {
     backgroundColor: '#fde8e8',
     borderWidth: 1,
@@ -1797,6 +1848,19 @@ const styles = StyleSheet.create({
   miniDeleteBtnText: {
     fontSize: 10,
     color: '#e53e3e',
+    fontWeight: '700',
+  },
+  miniEditBtn: {
+    backgroundColor: '#e8f5e9',
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#c8e6c9',
+  },
+  miniEditBtnText: {
+    color: '#2e7d32',
+    fontSize: 11,
     fontWeight: '700',
   },
   pestLogCard: {
