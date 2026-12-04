@@ -1,6 +1,27 @@
 # GreenTracker (ഗ്രീൻട്രാക്കർ) 🌿
 
-GreenTracker is a modern, bilingual React Native (Expo) application designed to empower farmers and agricultural managers. It offers offline-first tracking of crops, livestock (goats), aquaculture (fish ponds), activities, chemical applications, and expenses.
+GreenTracker includes a public website for exploring Kerala's crops and a farm workspace for managing crop records. The native Expo app also includes livestock and aquaculture tools.
+
+## Farm website
+
+Run `npm run web` for development or `npm run build:web` to export the website to `dist/`.
+The public home page and crop guide work without signing in. Hash routes such as
+`/#crops` and `/#dashboard` also work on a static host.
+
+Edit `src/website/crops.ts` to update the English and Malayalam crop profiles.
+The starter profiles describe crops commonly grown in Kerala. Add the farm's own
+name, photos, location, and contact details once confirmed.
+
+The website dashboard uses Firebase email/password authentication. Enable that
+provider, authorize the hosting domain, and have a trusted Firebase administrator
+provision accounts with a `farmCode` custom claim matching their records'
+`syncCode`. A code uses lowercase letters, digits, underscores, or hyphens.
+
+Test `firestore.rules` in an emulator or staging project before deploying them.
+They require farm membership for the farm collections, including requests from
+older clients. Plan an account migration before applying them on a project serving
+the anonymous native app. New spray records link generated expenses to the spray.
+Older unlinked expenses require manual reconciliation.
 
 With full support for **English** and **Malayalam (മലയാളം)**, GreenTracker makes farm management simple, visual, and accessible.
 

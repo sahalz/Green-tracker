@@ -1,0 +1,21 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function memberOf(code) {
+      return request.auth != null &&
+        request.auth.token.farmCode is string &&
+        request.auth.token.farmCode == code;
+    }
+
+    function farmCollection(name) {
+      return name in ['crops', 'work_logs', 'pesticide_logs', 'labor_payments'];
+    }
+
+    match /{collectionName}/{id} {
+      allow read, delete: if farmCollection(collectionName) && memberOf(resource.data.syncCode);
+      allow create: if farmCollection(collectionName) && memberOf(request.resource.data.syncCode);
+      allow update: if farmCollection(collectionName) && memberOf(resource.data.syncCode) &&
+        request.resource.data.syncCode == resource.data.syncCode;
+    }
+  }
+}
